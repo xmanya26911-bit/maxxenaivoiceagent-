@@ -1,5 +1,6 @@
 package com.example.features.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,12 +41,16 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -53,6 +58,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,6 +76,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.ai.AiEndpointResolver
 import com.example.core.ai.ConnectionDiagnosticResult
 import com.example.core.settings.MaxxenSettings
 import com.example.features.common.HudCard
@@ -86,6 +94,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FirstLaunchSetupScreen(
     settings: MaxxenSettings,
@@ -102,6 +111,12 @@ fun FirstLaunchSetupScreen(
     var showKey by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
 
+    val endpointCheck = remember(baseUrlInput) { AiEndpointResolver.resolve(baseUrlInput) }
+    val requiresKey = endpointCheck.getOrNull()?.isDefaultBluesMinds ?: true
+    val canProceed = endpointCheck.isSuccess &&
+        modelInput.isNotBlank() &&
+        (!requiresKey || apiKeyInput.isNotBlank() || hasApiKey)
+
     val grayscaleFilter = remember {
         ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
     }
@@ -113,6 +128,12 @@ fun FirstLaunchSetupScreen(
         focusedTextColor = PureWhite,
         unfocusedTextColor = PureWhite,
         cursorColor = PureWhite,
+    )
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = MidnightCard,
+        labelColor = TextSecondary,
+        selectedContainerColor = PureWhite,
+        selectedLabelColor = PureBlack,
     )
 
     Box(
@@ -158,10 +179,10 @@ fun FirstLaunchSetupScreen(
             }
 
             HudCard(borderColor = HudBorderBright) {
-                HudSectionHeader("AI Provider Setup • BluesMinds")
+                HudSectionHeader("AI Provider Setup • OpenAI-Compatible")
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Enter your personal BluesMinds Bearer API key to activate NVIDIA Nemotron 3 Nano Omni reasoning. Your key is encrypted via Android Keystore (AES-256-GCM) and never hardcoded or logged.",
+                    text = "Connect BluesMinds (NVIDIA Nemotron 30B) or any custom OpenAI-compatible Base URL & Model. API keys are encrypted via Android Keystore (AES-256-GCM).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
@@ -171,7 +192,13 @@ fun FirstLaunchSetupScreen(
                     value = apiKeyInput,
                     onValueChange = { apiKeyInput = it },
                     label = {
-                        Text(if (hasApiKey) "Replace Saved API Key (optional)" else "BluesMinds API Key")
+                        Text(
+                            when {
+                                hasApiKey -> "Replace Saved API Key (optional)"
+                                !requiresKey -> "API Key (optional for local endpoint)"
+                                else -> "AI Provider API Key"
+                            },
+                        )
                     },
                     placeholder = { Text("Paste Bearer token...", color = TextMuted) },
                     leadingIcon = {
@@ -213,7 +240,7 @@ fun FirstLaunchSetupScreen(
                     )
                     TextButton(onClick = { showAdvanced = !showAdvanced }) {
                         Text(
-                            text = if (showAdvanced) "Hide Advanced" else "Advanced",
+                            text = if (showAdvanced) "Hide Custom URL" else "Custom URL & Model",
                             color = PureWhite,
                             maxLines = 1,
                         )
@@ -221,11 +248,31 @@ fun FirstLaunchSetupScreen(
                 }
 
                 if (showAdvanced) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MaxxenSettings.PROVIDER_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = baseUrlInput.equals(preset.baseUrl, ignoreCase = true),
+                                onClick = {
+                                    baseUrlInput = preset.baseUrl
+                                    modelInput = preset.defaultModel
+                                },
+                                label = { Text(preset.label) },
+                                colors = chipColors,
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
                         value = baseUrlInput,
                         onValueChange = { baseUrlInput = it },
-                        label = { Text("OpenAI-Compatible Base URL") },
+                        label = { Text("Custom OpenAI-Compatible Base URL") },
+                        supportingText = endpointCheck.exceptionOrNull()?.message?.let { err ->
+                            { Text(err, color = SilverAccent) }
+                        },
                         colors = fieldColors,
                         singleLine = true,
                         modifier = Modifier
@@ -236,7 +283,7 @@ fun FirstLaunchSetupScreen(
                     OutlinedTextField(
                         value = modelInput,
                         onValueChange = { modelInput = it },
-                        label = { Text("Model Identifier") },
+                        label = { Text("Custom Model Identifier") },
                         colors = fieldColors,
                         singleLine = true,
                         modifier = Modifier
@@ -249,7 +296,7 @@ fun FirstLaunchSetupScreen(
 
                 OutlinedButton(
                     onClick = { onTestConnection(apiKeyInput, baseUrlInput, modelInput) },
-                    enabled = !isTestingConnection && (apiKeyInput.isNotBlank() || hasApiKey),
+                    enabled = !isTestingConnection && canProceed,
                     border = BorderStroke(1.dp, HudBorderBright),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -289,7 +336,7 @@ fun FirstLaunchSetupScreen(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Requests go directly from your Android device to $baseUrlInput using your Keystore-encrypted key. For shared or multi-user deployments, configure a secure backend proxy URL in Advanced Settings.",
+                    text = "Requests go directly from your Android device to $baseUrlInput using your Keystore-encrypted key. You can switch Base URL, Model ID, and API settings anytime.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
@@ -297,7 +344,7 @@ fun FirstLaunchSetupScreen(
 
             Button(
                 onClick = { onSaveAndContinue(apiKeyInput, baseUrlInput, modelInput) },
-                enabled = apiKeyInput.isNotBlank() || hasApiKey,
+                enabled = canProceed,
                 modifier = Modifier
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
@@ -325,12 +372,14 @@ fun FirstLaunchSetupScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiConfigScreen(
     settings: MaxxenSettings,
     hasApiKey: Boolean,
     isTestingConnection: Boolean,
     diagnostic: ConnectionDiagnosticResult?,
+    savedBanner: String?,
     onBack: () -> Unit,
     onSaveConfig: (
         apiKey: String?,
@@ -340,6 +389,10 @@ fun AiConfigScreen(
         tools: Boolean,
         vision: Boolean,
         audio: Boolean,
+        temperature: Float,
+        maxTokens: Int,
+        timeoutSeconds: Int,
+        customSystemPrompt: String,
     ) -> Unit,
     onRemoveKey: () -> Unit,
     onTestConnection: (apiKey: String?, baseUrl: String, modelId: String) -> Unit,
@@ -351,7 +404,15 @@ fun AiConfigScreen(
     var tools by remember(settings.toolsEnabled) { mutableStateOf(settings.toolsEnabled) }
     var vision by remember(settings.visionEnabled) { mutableStateOf(settings.visionEnabled) }
     var audio by remember(settings.audioInputEnabled) { mutableStateOf(settings.audioInputEnabled) }
+    var temperature by remember(settings.temperature) { mutableFloatStateOf(settings.temperature) }
+    var maxTokens by remember(settings.maxTokens) { mutableIntStateOf(settings.maxTokens) }
+    var timeoutSeconds by remember(settings.requestTimeoutSeconds) { mutableIntStateOf(settings.requestTimeoutSeconds) }
+    var customSystemPrompt by remember(settings.customSystemPrompt) { mutableStateOf(settings.customSystemPrompt) }
     var showKey by remember { mutableStateOf(false) }
+
+    val endpointCheck = remember(baseUrl) { AiEndpointResolver.resolve(baseUrl) }
+    val resolvedOk = endpointCheck.isSuccess
+    val isDefaultEndpoint = endpointCheck.getOrNull()?.isDefaultBluesMinds ?: false
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = PureWhite,
@@ -362,6 +423,17 @@ fun AiConfigScreen(
         unfocusedTextColor = PureWhite,
         cursorColor = PureWhite,
     )
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = MidnightCard,
+        labelColor = TextSecondary,
+        selectedContainerColor = PureWhite,
+        selectedLabelColor = PureBlack,
+    )
+    val sliderColors = SliderDefaults.colors(
+        thumbColor = PureWhite,
+        activeTrackColor = PureWhite,
+        inactiveTrackColor = HudBorder,
+    )
 
     Column(
         modifier = Modifier
@@ -371,8 +443,8 @@ fun AiConfigScreen(
             .imePadding(),
     ) {
         HudTopBar(
-            title = "AI Configuration",
-            subtitle = "BluesMinds & NVIDIA Nemotron Engine",
+            title = "AI & API Configuration",
+            subtitle = "Custom Base URL, Model & Engine Tuning",
             onBack = onBack,
         )
 
@@ -397,8 +469,12 @@ fun AiConfigScreen(
                         modifier = Modifier.weight(1f),
                     )
                     HudStatusChip(
-                        label = if (hasApiKey) "KEYSTORED" else "NO KEY",
-                        accent = if (hasApiKey) PureWhite else TextMuted,
+                        label = when {
+                            hasApiKey -> "KEYSTORED"
+                            !isDefaultEndpoint -> "KEY OPTIONAL"
+                            else -> "NO KEY"
+                        },
+                        accent = if (hasApiKey || !isDefaultEndpoint) PureWhite else TextMuted,
                         pulsingDot = hasApiKey,
                         inverted = hasApiKey,
                     )
@@ -407,7 +483,15 @@ fun AiConfigScreen(
                 OutlinedTextField(
                     value = apiKeyInput,
                     onValueChange = { apiKeyInput = it },
-                    label = { Text(if (hasApiKey) "Enter New Key to Replace" else "Enter BluesMinds API Key") },
+                    label = {
+                        Text(
+                            when {
+                                hasApiKey -> "Enter New Key to Replace"
+                                !isDefaultEndpoint -> "API Key (optional for key-free local gateways)"
+                                else -> "Enter Provider API Key"
+                            },
+                        )
+                    },
                     colors = fieldColors,
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -428,7 +512,7 @@ fun AiConfigScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         onClick = { onTestConnection(apiKeyInput.takeIf { it.isNotBlank() }, baseUrl, modelId) },
-                        enabled = !isTestingConnection,
+                        enabled = !isTestingConnection && resolvedOk && modelId.isNotBlank(),
                         border = BorderStroke(1.dp, HudBorderBright),
                         modifier = Modifier
                             .weight(1f)
@@ -454,34 +538,95 @@ fun AiConfigScreen(
                 if (diagnostic != null) {
                     Spacer(modifier = Modifier.height(12.dp))
                     ConnectionDiagnosticBanner(diagnostic)
+                    if (diagnostic.discoveredModels.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Discovered Models on Endpoint (Tap to Select)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SilverAccent,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            diagnostic.discoveredModels.take(10).forEach { mId ->
+                                FilterChip(
+                                    selected = modelId == mId,
+                                    onClick = { modelId = mId },
+                                    label = { Text(mId.substringAfterLast('/')) },
+                                    colors = chipColors,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
             HudCard {
-                HudSectionHeader("Endpoint & Model Routing")
+                HudSectionHeader("Provider Presets & Custom Routing")
                 Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MaxxenSettings.PROVIDER_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = baseUrl.equals(preset.baseUrl, ignoreCase = true),
+                            onClick = {
+                                baseUrl = preset.baseUrl
+                                modelId = preset.defaultModel
+                            },
+                            label = { Text(preset.label) },
+                            colors = chipColors,
+                            modifier = Modifier.testTag("ai_preset_${preset.label.lowercase().replace(" ", "_")}"),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
-                    label = { Text("Base URL") },
+                    label = { Text("Custom Base URL (e.g. https://api.openai.com/v1)") },
+                    supportingText = {
+                        val err = endpointCheck.exceptionOrNull()?.message
+                        if (err != null) {
+                            Text(err, color = SilverAccent)
+                        } else {
+                            val resolved = endpointCheck.getOrNull()
+                            Text(
+                                text = "Chat target: ${resolved?.chatCompletionsUrl.orEmpty()}",
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
                     colors = fieldColors,
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_config_base_url_input"),
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = modelId,
                     onValueChange = { modelId = it },
-                    label = { Text("Model ID (Never Silently Substituted)") },
+                    label = { Text("Custom Model ID (Exact Model Name)") },
                     colors = fieldColors,
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_config_model_input"),
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 TextButton(
                     onClick = {
                         baseUrl = MaxxenSettings.DEFAULT_BASE_URL
                         modelId = MaxxenSettings.DEFAULT_MODEL_ID
+                        temperature = 0.35f
+                        maxTokens = 2048
+                        timeoutSeconds = 60
                     },
                 ) {
                     Text("Reset to BluesMinds Nemotron Defaults", color = PureWhite)
@@ -497,6 +642,71 @@ fun AiConfigScreen(
                 CapabilityToggleRow("Audio Input Payload", audio) { audio = it }
             }
 
+            HudCard {
+                HudSectionHeader("Inference Parameters & System Prompt")
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Temperature: ${"%.2f".format(temperature)}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextPrimary,
+                )
+                Slider(
+                    value = temperature,
+                    onValueChange = { temperature = it },
+                    valueRange = 0.0f..1.5f,
+                    colors = sliderColors,
+                )
+                Text(
+                    text = "Max Output Tokens: $maxTokens",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextPrimary,
+                )
+                Slider(
+                    value = maxTokens.toFloat(),
+                    onValueChange = { maxTokens = (it.toInt() / 128) * 128 },
+                    valueRange = 256f..4096f,
+                    colors = sliderColors,
+                )
+                Text(
+                    text = "Request Timeout: ${timeoutSeconds}s",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextPrimary,
+                )
+                Slider(
+                    value = timeoutSeconds.toFloat(),
+                    onValueChange = { timeoutSeconds = it.toInt() },
+                    valueRange = 15f..180f,
+                    colors = sliderColors,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = customSystemPrompt,
+                    onValueChange = { customSystemPrompt = it },
+                    label = { Text("Extra System Instructions (Optional)") },
+                    placeholder = { Text("e.g. Always confirm before opening apps...", color = TextMuted) },
+                    colors = fieldColors,
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_config_system_prompt_input"),
+                )
+            }
+
+            AnimatedVisibility(visible = !savedBanner.isNullOrBlank()) {
+                HudCard(borderColor = PureWhite, containerColor = ElevatedHudSurface) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = "Saved", tint = PureWhite)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = savedBanner.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = PureWhite,
+                        )
+                    }
+                }
+            }
+
             Button(
                 onClick = {
                     onSaveConfig(
@@ -507,9 +717,14 @@ fun AiConfigScreen(
                         tools,
                         vision,
                         audio,
+                        temperature,
+                        maxTokens,
+                        timeoutSeconds,
+                        customSystemPrompt,
                     )
                     apiKeyInput = ""
                 },
+                enabled = resolvedOk && modelId.isNotBlank(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
@@ -517,6 +732,8 @@ fun AiConfigScreen(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PureWhite,
                     contentColor = PureBlack,
+                    disabledContainerColor = ElevatedHudSurface,
+                    disabledContentColor = TextMuted,
                 ),
             ) {
                 Text("Save AI Configuration", fontWeight = FontWeight.Bold)

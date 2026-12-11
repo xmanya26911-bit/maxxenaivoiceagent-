@@ -2,12 +2,14 @@ package com.example.core.ai
 
 import com.example.core.security.SecretVault
 import com.example.core.security.SensitiveDataFilter
+import com.example.core.settings.MaxxenSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -17,16 +19,90 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+data class ResolvedAiEndpoints(
+    val normalizedBaseUrl: String,
+    val chatCompletionsUrl: String,
+    val modelsUrl: String,
+    val host: String,
+    val isDefaultBluesMinds: Boolean,
+    val isLocalHost: Boolean,
+)
+
+object AiEndpointResolver {
+    private val localHosts = setOf("localhost", "127.0.0.1", "10.0.2.2")
+
+    fun resolve(rawBaseUrl: String): Result<ResolvedAiEndpoints> {
+        val raw = rawBaseUrl.trim().trimEnd('/')
+        if (raw.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Base URL cannot be empty."))
+        }
+        val withScheme = when {
+            raw.startsWith("https://", ignoreCase = true) ||
+                raw.startsWith("http://", ignoreCase = true) -> raw
+            raw.contains("://") -> {
+                return Result.failure(IllegalArgumentException("Only https:// or http:// URLs are supported."))
+            }
+            else -> "https://$raw"
+        }
+
+        val parsed = withScheme.toHttpUrlOrNull()
+            ?: return Result.failure(IllegalArgumentException("Malformed URL syntax."))
+
+        if (parsed.host.isBlank()) {
+            return Result.failure(IllegalArgumentException("Missing host name."))
+        }
+
+        val isLocal = parsed.host.lowercase() in localHosts ||
+            parsed.host.startsWith("192.168.") ||
+            parsed.host.startsWith("10.")
+
+        if (parsed.scheme.equals("http", ignoreCase = true) && !isLocal) {
+            return Result.failure(
+                IllegalArgumentException("Cleartext http:// is restricted to local hosts. Use https:// for remote APIs."),
+            )
+        }
+
+        val baseNoChat = if (withScheme.endsWith("/chat/completions", ignoreCase = true)) {
+            withScheme.dropLast("/chat/completions".length).trimEnd('/')
+        } else {
+            withScheme
+        }
+
+        val defaultHost = MaxxenSettings.DEFAULT_BASE_URL.toHttpUrlOrNull()?.host.orEmpty()
+        return Result.success(
+            ResolvedAiEndpoints(
+                normalizedBaseUrl = baseNoChat,
+                chatCompletionsUrl = "$baseNoChat/chat/completions",
+                modelsUrl = "$baseNoChat/models",
+                host = parsed.host,
+                isDefaultBluesMinds = parsed.host.equals(defaultHost, ignoreCase = true),
+                isLocalHost = isLocal,
+            ),
+        )
+    }
+}
+
 class BluesMindsClient(
     private val secretVault: SecretVault,
 ) {
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    private val baseHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private fun clientForTimeout(timeoutSeconds: Int): OkHttpClient {
+        val clamped = timeoutSeconds.coerceIn(15, 180)
+        return if (clamped == 60) {
+            baseHttpClient
+        } else {
+            baseHttpClient.newBuilder()
+                .readTimeout(clamped.toLong(), TimeUnit.SECONDS)
+                .build()
+        }
+    }
 
     fun streamChatCompletion(
         baseUrl: String,
@@ -38,26 +114,38 @@ class BluesMindsClient(
         allowVision: Boolean,
         allowAudio: Boolean,
         temperature: Double = 0.35,
+        maxTokens: Int = 2048,
+        timeoutSeconds: Int = 60,
     ): Flow<AiStreamEvent> = flow {
-        val apiKey = secretVault.getApiKey()?.trim()
-        if (apiKey.isNullOrEmpty()) {
+        val resolved = AiEndpointResolver.resolve(baseUrl).getOrElse { err ->
+            emit(AiStreamEvent.Failed(AiError.InvalidEndpoint(err.message ?: "Invalid Base URL")))
+            return@flow
+        }
+
+        val cleanModel = modelId.trim()
+        if (cleanModel.isEmpty()) {
+            emit(AiStreamEvent.Failed(AiError.ModelNotFound("", "Model ID cannot be empty.")))
+            return@flow
+        }
+
+        val apiKey = secretVault.getApiKey()?.trim().orEmpty()
+        if (apiKey.isEmpty() && resolved.isDefaultBluesMinds) {
             emit(AiStreamEvent.Failed(AiError.MissingApiKey))
             return@flow
         }
 
-        val cleanBase = normalizeBaseUrl(baseUrl)
-        val endpoint = "$cleanBase/chat/completions"
-
         val payload = buildChatPayload(
-            modelId = modelId,
+            modelId = cleanModel,
             messages = messages,
             tools = if (useTools) tools else emptyList(),
             stream = useStreaming,
             allowVision = allowVision,
             allowAudio = allowAudio,
             temperature = temperature,
+            maxTokens = maxTokens,
         )
 
+        val client = clientForTimeout(timeoutSeconds)
         val startTime = System.currentTimeMillis()
         val maxAttempts = 3
         var lastError: AiError? = null
@@ -66,20 +154,24 @@ class BluesMindsClient(
             var shouldRetry = false
             try {
                 val request = Request.Builder()
-                    .url(endpoint)
-                    .addHeader("Authorization", "Bearer $apiKey")
-                    .addHeader("Content-Type", "application/json")
+                    .url(resolved.chatCompletionsUrl)
                     .apply {
-                        if (useStreaming) addHeader("Accept", "text/event-stream")
+                        if (apiKey.isNotEmpty()) {
+                            addHeader("Authorization", "Bearer $apiKey")
+                        }
+                        if (useStreaming) {
+                            addHeader("Accept", "text/event-stream")
+                        }
                     }
+                    .addHeader("Content-Type", "application/json")
                     .post(payload.toString().toRequestBody(jsonMediaType))
                     .build()
 
-                val response = httpClient.newCall(request).execute()
+                val response = client.newCall(request).execute()
                 response.use { resp ->
                     if (!resp.isSuccessful) {
                         val errBody = resp.body?.string().orEmpty()
-                        val parsedErr = mapHttpError(resp.code, modelId, errBody)
+                        val parsedErr = mapHttpError(resp.code, cleanModel, errBody)
                         if ((resp.code == 429 || resp.code >= 500) && attempt < maxAttempts) {
                             lastError = parsedErr
                             shouldRetry = true
@@ -200,8 +292,8 @@ class BluesMindsClient(
         modelId: String,
         apiKeyOverride: String? = null,
     ): ConnectionDiagnosticResult = withContext(Dispatchers.IO) {
-        val apiKey = (apiKeyOverride ?: secretVault.getApiKey())?.trim()
-        if (apiKey.isNullOrEmpty()) {
+        val resolved = AiEndpointResolver.resolve(baseUrl).getOrElse { err ->
+            val aiErr = AiError.InvalidEndpoint(err.message ?: "Invalid Base URL")
             return@withContext ConnectionDiagnosticResult(
                 authOk = false,
                 modelVerified = false,
@@ -209,32 +301,65 @@ class BluesMindsClient(
                 toolsSupported = false,
                 visionSupported = false,
                 latencyMs = 0L,
-                summary = "Missing API key",
+                summary = aiErr.userMessage,
+                error = aiErr,
+            )
+        }
+
+        val cleanModel = modelId.trim()
+        val apiKey = (apiKeyOverride ?: secretVault.getApiKey())?.trim().orEmpty()
+        if (apiKey.isEmpty() && resolved.isDefaultBluesMinds) {
+            return@withContext ConnectionDiagnosticResult(
+                authOk = false,
+                modelVerified = false,
+                streamingSupported = false,
+                toolsSupported = false,
+                visionSupported = false,
+                latencyMs = 0L,
+                summary = "Missing API key for BluesMinds gateway.",
                 error = AiError.MissingApiKey,
             )
         }
 
-        val cleanBase = normalizeBaseUrl(baseUrl)
+        if (cleanModel.isEmpty()) {
+            val err = AiError.ModelNotFound("", "Model ID cannot be blank.")
+            return@withContext ConnectionDiagnosticResult(
+                authOk = false,
+                modelVerified = false,
+                streamingSupported = false,
+                toolsSupported = false,
+                visionSupported = false,
+                latencyMs = 0L,
+                summary = err.userMessage,
+                error = err,
+            )
+        }
+
         val startMs = System.currentTimeMillis()
 
-        // Step 1: Check model listing if available (non-fatal if gateway disables /models)
+        // Step 1: Discover /models catalog if gateway supports it
         var modelInCatalog = false
+        val discovered = mutableListOf<String>()
         runCatching {
             val modelsReq = Request.Builder()
-                .url("$cleanBase/models")
-                .addHeader("Authorization", "Bearer $apiKey")
+                .url(resolved.modelsUrl)
+                .apply {
+                    if (apiKey.isNotEmpty()) addHeader("Authorization", "Bearer $apiKey")
+                }
                 .get()
                 .build()
-            httpClient.newCall(modelsReq).execute().use { resp ->
+            baseHttpClient.newCall(modelsReq).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val txt = resp.body?.string().orEmpty()
                     val obj = JSONObject(txt)
-                    val arr = obj.optJSONArray("data")
+                    val arr = obj.optJSONArray("data") ?: obj.optJSONArray("models")
                     if (arr != null) {
                         for (i in 0 until arr.length()) {
-                            if (arr.getJSONObject(i).optSafeString("id") == modelId) {
-                                modelInCatalog = true
-                                break
+                            val item = arr.getJSONObject(i)
+                            val id = item.optSafeString("id").ifBlank { item.optSafeString("name") }
+                            if (id.isNotBlank()) {
+                                if (discovered.size < 16) discovered.add(id)
+                                if (id == cleanModel) modelInCatalog = true
                             }
                         }
                     }
@@ -242,9 +367,9 @@ class BluesMindsClient(
             }
         }
 
-        // Step 2: Direct completion probe on the configured model (never substitutes another model)
+        // Step 2: Direct completion probe on the exact user-configured model
         val pingPayload = JSONObject().apply {
-            put("model", modelId)
+            put("model", cleanModel)
             put("max_tokens", 12)
             put("temperature", 0.0)
             put(
@@ -255,10 +380,10 @@ class BluesMindsClient(
             )
         }
 
-        val pingResult = executeSimplePost("$cleanBase/chat/completions", apiKey, pingPayload)
+        val pingResult = executeSimplePost(resolved.chatCompletionsUrl, apiKey, pingPayload)
         val latency = System.currentTimeMillis() - startMs
         if (!pingResult.isSuccess) {
-            val err = mapHttpError(pingResult.code, modelId, pingResult.body)
+            val err = mapHttpError(pingResult.code, cleanModel, pingResult.body)
             return@withContext ConnectionDiagnosticResult(
                 authOk = pingResult.code != 401 && pingResult.code != 403 && pingResult.code > 0,
                 modelVerified = modelInCatalog,
@@ -267,15 +392,16 @@ class BluesMindsClient(
                 visionSupported = false,
                 latencyMs = latency,
                 summary = err.userMessage,
+                discoveredModels = discovered,
                 error = err,
             )
         }
 
         // Step 3: Probe streaming support independently
-        val streamOk = probeStreaming("$cleanBase/chat/completions", apiKey, modelId)
+        val streamOk = probeStreaming(resolved.chatCompletionsUrl, apiKey, cleanModel)
 
         // Step 4: Probe tool/function calling independently
-        val toolsOk = probeToolCalling("$cleanBase/chat/completions", apiKey, modelId)
+        val toolsOk = probeToolCalling(resolved.chatCompletionsUrl, apiKey, cleanModel)
 
         ConnectionDiagnosticResult(
             authOk = true,
@@ -284,8 +410,9 @@ class BluesMindsClient(
             toolsSupported = toolsOk,
             visionSupported = false,
             latencyMs = latency,
+            discoveredModels = discovered,
             summary = buildString {
-                append("Connected to $modelId (${latency}ms)")
+                append("Connected (${resolved.host}) • $cleanModel (${latency}ms)")
                 append(" • Stream: ${if (streamOk) "ON" else "OFF"}")
                 append(" • Tools: ${if (toolsOk) "ON" else "OFF"}")
             },
@@ -306,11 +433,13 @@ class BluesMindsClient(
             }
             val req = Request.Builder()
                 .url(endpoint)
-                .addHeader("Authorization", "Bearer $apiKey")
+                .apply {
+                    if (apiKey.isNotEmpty()) addHeader("Authorization", "Bearer $apiKey")
+                }
                 .addHeader("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            baseHttpClient.newCall(req).execute().use { resp ->
                 resp.isSuccessful && resp.header("Content-Type").orEmpty().contains("text/event-stream", true)
             }
         }.getOrDefault(false)
@@ -350,11 +479,13 @@ class BluesMindsClient(
         return try {
             val req = Request.Builder()
                 .url(endpoint)
-                .addHeader("Authorization", "Bearer $apiKey")
+                .apply {
+                    if (apiKey.isNotEmpty()) addHeader("Authorization", "Bearer $apiKey")
+                }
                 .addHeader("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            baseHttpClient.newCall(req).execute().use { resp ->
                 SimplePostResult(resp.isSuccessful, resp.code, resp.body?.string().orEmpty())
             }
         } catch (io: IOException) {
@@ -370,6 +501,7 @@ class BluesMindsClient(
         allowVision: Boolean,
         allowAudio: Boolean,
         temperature: Double,
+        maxTokens: Int,
     ): JSONObject {
         val msgArray = JSONArray()
         for (msg in messages) {
@@ -440,6 +572,7 @@ class BluesMindsClient(
             put("model", modelId)
             put("messages", msgArray)
             put("temperature", temperature)
+            put("max_tokens", maxTokens)
             put("stream", stream)
         }
 
@@ -519,15 +652,6 @@ class BluesMindsClient(
             code == 400 && safeBody.contains("tool", ignoreCase = true) ->
                 AiError.GatewayRejectedFeature("tool_calling", safeBody)
             else -> AiError.Unexpected("HTTP $code: $safeBody")
-        }
-    }
-
-    private fun normalizeBaseUrl(baseUrl: String): String {
-        val trimmed = baseUrl.trim().trimEnd('/')
-        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
-        } else {
-            "https://$trimmed"
         }
     }
 

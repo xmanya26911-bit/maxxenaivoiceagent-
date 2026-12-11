@@ -1,12 +1,14 @@
 package com.example.core.permissions
 
 import android.Manifest
+import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.example.services.MaxxenAccessibilityService
@@ -17,11 +19,32 @@ data class PermissionSnapshot(
     val notificationsGranted: Boolean,
     val contactsGranted: Boolean,
     val callPhoneGranted: Boolean,
+    val bluetoothGranted: Boolean,
+    val isDefaultAssistant: Boolean,
+    val batteryOptimizationIgnored: Boolean,
     val accessibilityEnabled: Boolean,
     val notificationListenerEnabled: Boolean,
     val writeSettingsGranted: Boolean,
     val screenCaptureConsentReady: Boolean,
-)
+) {
+    val allStates: List<Boolean>
+        get() = listOf(
+            recordAudioGranted,
+            notificationsGranted,
+            contactsGranted,
+            callPhoneGranted,
+            bluetoothGranted,
+            isDefaultAssistant,
+            batteryOptimizationIgnored,
+            accessibilityEnabled,
+            notificationListenerEnabled,
+            writeSettingsGranted,
+            screenCaptureConsentReady,
+        )
+
+    val grantedCount: Int get() = allStates.count { it }
+    val totalCount: Int get() = allStates.size
+}
 
 class PermissionStatusManager(private val context: Context) {
 
@@ -35,6 +58,13 @@ class PermissionStatusManager(private val context: Context) {
             },
             contactsGranted = hasPermission(Manifest.permission.READ_CONTACTS),
             callPhoneGranted = hasPermission(Manifest.permission.CALL_PHONE),
+            bluetoothGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                true
+            },
+            isDefaultAssistant = isDefaultDigitalAssistant(),
+            batteryOptimizationIgnored = isBatteryOptimizationIgnored(),
             accessibilityEnabled = isAccessibilityServiceEnabled(),
             notificationListenerEnabled = isNotificationListenerEnabled(),
             writeSettingsGranted = Settings.System.canWrite(context),
@@ -42,8 +72,47 @@ class PermissionStatusManager(private val context: Context) {
         )
     }
 
+    fun missingRuntimePermissions(): Array<String> {
+        val required = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.CALL_PHONE,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            required.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            required.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        return required.filterNot { hasPermission(it) }.toTypedArray()
+    }
+
     fun hasPermission(permission: String): Boolean {
         return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun isDefaultDigitalAssistant(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = context.getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
+                if (roleManager.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+                    return true
+                }
+            }
+        }
+        val activeAssistant = runCatching {
+            Settings.Secure.getString(context.contentResolver, "assistant")
+        }.getOrNull().orEmpty()
+        val activeVoiceService = runCatching {
+            Settings.Secure.getString(context.contentResolver, "voice_interaction_service")
+        }.getOrNull().orEmpty()
+        return activeAssistant.contains(context.packageName, ignoreCase = true) ||
+            activeVoiceService.contains(context.packageName, ignoreCase = true)
+    }
+
+    fun isBatteryOptimizationIgnored(): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
     }
 
     fun isAccessibilityServiceEnabled(): Boolean {
@@ -64,6 +133,28 @@ class PermissionStatusManager(private val context: Context) {
             "enabled_notification_listeners",
         ).orEmpty()
         return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+    }
+
+    fun createSetDefaultAssistantIntent(): Intent? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = context.getSystemService(RoleManager::class.java)
+            if (roleManager != null &&
+                roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT) &&
+                !roleManager.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+            ) {
+                return roleManager.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+            }
+        }
+        return null
+    }
+
+    fun openVoiceAssistantSettingsIntent(): Intent {
+        return Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    fun openBatteryOptimizationSettingsIntent(): Intent {
+        return Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     fun openAppDetailsIntent(): Intent = Intent(

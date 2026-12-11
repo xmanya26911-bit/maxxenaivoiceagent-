@@ -7,4 +7,7 @@
     <string name="wake_service_channel_desc">Displays active microphone and wake-word monitoring status.</string>
     <string name="screen_capture_channel_name">MAXXENVOICE Screen Capture</string>
     <string name="screen_capture_channel_desc">Active only during single-frame user-requested screen understanding.</string>
+    <string name="voice_interaction_label">MAXXENVOICE Assistant</string>
+    <string name="routine_channel_name">MAXXENVOICE Routines &amp; Timers</string>
+    <string name="routine_channel_desc">Alerts for finished countdown timers and scheduled routines.</string>
 </resources>

@@ -66,3 +66,30 @@ data class AutomationAuditEntity(
     val resultSummary: String,
     val timestamp: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "automation_routines")
+data class RoutineEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String,
+    val triggerType: String = "MANUAL", // MANUAL, SCHEDULED, VOICE_PHRASE
+    val voicePhrase: String = "",
+    val scheduleHour: Int = -1,
+    val scheduleMinute: Int = 0,
+    val stepsJson: String,
+    val enabled: Boolean = true,
+    val isBuiltIn: Boolean = false,
+    val lastRunAt: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "countdown_timers")
+data class CountdownTimerEntity(
+    @PrimaryKey val id: String,
+    val label: String,
+    val durationMillis: Long,
+    val remainingMillis: Long,
+    val targetEndEpochMs: Long,
+    val isRunning: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis(),
+)

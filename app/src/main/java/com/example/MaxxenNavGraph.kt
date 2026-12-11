@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -18,23 +19,26 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.example.ui.theme.PureBlack
+import com.example.core.update.AppUpdateState
 import com.example.features.assistant.HudScreen
 import com.example.features.assistant.MaxxenViewModel
 import com.example.features.dashboard.DashboardScreen
 import com.example.features.history.AutomationHistoryScreen
 import com.example.features.history.ConversationHistoryScreen
+import com.example.features.routines.RoutinesScreen
 import com.example.features.settings.AiConfigScreen
 import com.example.features.settings.FirstLaunchSetupScreen
 import com.example.features.settings.PermissionsManagerScreen
 import com.example.features.settings.PrivacySettingsScreen
 import com.example.features.settings.VoiceConfigScreen
 import com.example.features.settings.WakeWordSettingsScreen
+import com.example.ui.theme.PureBlack
 
 object MaxxenRoutes {
     const val SETUP = "setup"
     const val HUD = "hud"
     const val DASHBOARD = "dashboard"
+    const val ROUTINES = "routines"
     const val CONVERSATION_HISTORY = "conversation_history"
     const val PERMISSIONS = "permissions"
     const val AI_CONFIG = "ai_config"
@@ -64,6 +68,9 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
     val permissionSnapshot by viewModel.permissionSnapshot.collectAsStateWithLifecycle()
     val diagnostic by viewModel.connectionDiagnostic.collectAsStateWithLifecycle()
     val isTestingConnection by viewModel.isTestingConnection.collectAsStateWithLifecycle()
+    val aiConfigSavedBanner by viewModel.aiConfigSavedBanner.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val pendingAssistListenLaunch by viewModel.pendingAssistListenLaunch.collectAsStateWithLifecycle()
     val calibrationMessage by viewModel.calibrationMessage.collectAsStateWithLifecycle()
     val telemetrySummary by viewModel.deviceQuickTelemetry.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
@@ -73,9 +80,18 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
     val topApps by viewModel.topApps.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
+    val routines by viewModel.routines.collectAsStateWithLifecycle()
+    val liveTimers by viewModel.liveTimers.collectAsStateWithLifecycle()
+    val workspaceState by viewModel.workspaceState.collectAsStateWithLifecycle()
 
     val runtimePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        viewModel.refreshPermissionsAndTelemetry()
+    }
+
+    val multiPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
         viewModel.refreshPermissionsAndTelemetry()
     }
@@ -95,11 +111,55 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
         viewModel.onMediaProjectionResult(res.resultCode, res.data)
     }
 
+    val assistantRoleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { _ ->
+        viewModel.refreshPermissionsAndTelemetry()
+    }
+
+    val playUpdateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { _ ->
+        viewModel.checkForUpdates()
+    }
+
+    val workspaceConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { res ->
+        viewModel.onWorkspaceConsentResult(res.data)
+    }
+
+    val launchDefaultAssistantSetup: () -> Unit = {
+        val roleIntent = viewModel.permissionManager.createSetDefaultAssistantIntent()
+        if (roleIntent != null) {
+            runCatching { assistantRoleLauncher.launch(roleIntent) }
+                .onFailure {
+                    runCatching { context.startActivity(viewModel.permissionManager.openVoiceAssistantSettingsIntent()) }
+                }
+        } else {
+            runCatching { context.startActivity(viewModel.permissionManager.openVoiceAssistantSettingsIntent()) }
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.registerScreenCaptureLauncher {
             runCatching {
                 val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
+            }
+        }
+    }
+
+    LaunchedEffect(isInitialLoadReady, pendingAssistListenLaunch) {
+        if (isInitialLoadReady && pendingAssistListenLaunch) {
+            viewModel.consumePendingAssistLaunch()
+            navController.navigate(MaxxenRoutes.HUD) {
+                launchSingleTop = true
+            }
+            if (viewModel.permissionManager.hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                viewModel.startOrInterruptVoiceInput()
+            } else {
+                runtimePermLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
     }
@@ -110,6 +170,9 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
     }
 
     val startDest = if (settings.hasCompletedSetup || hasApiKey) MaxxenRoutes.HUD else MaxxenRoutes.SETUP
+    val hasUpdateReady = updateState is AppUpdateState.PlayUpdateAvailable ||
+        updateState is AppUpdateState.PlayUpdateDownloaded ||
+        updateState is AppUpdateState.ReleaseFeedUpdateAvailable
 
     NavHost(
         navController = navController,
@@ -149,6 +212,10 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 hasApiKey = hasApiKey,
                 isMicLive = isMicLive,
                 isWakeActive = isWakeActive,
+                isDefaultAssistant = permissionSnapshot.isDefaultAssistant,
+                hasUpdateReady = hasUpdateReady,
+                workspaceConnected = workspaceState.isConnected,
+                liveTimers = liveTimers,
                 liveTranscript = liveTranscript,
                 streamingReply = streamingReply,
                 lastError = lastError,
@@ -178,6 +245,10 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 onScreenUnderstand = { viewModel.requestScreenUnderstandingNow() },
                 onConfirmAction = { approved -> viewModel.resolvePendingConfirmation(approved) },
                 onDismissError = { viewModel.dismissError() },
+                onRunMorningBriefing = { viewModel.triggerMorningBriefing(speakReply = false) },
+                onOpenRoutines = {
+                    navController.navigate(MaxxenRoutes.ROUTINES) { launchSingleTop = true }
+                },
                 onOpenDashboard = {
                     viewModel.refreshPermissionsAndTelemetry()
                     navController.navigate(MaxxenRoutes.DASHBOARD) { launchSingleTop = true }
@@ -196,12 +267,45 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 isWakeActive = isWakeActive,
                 telemetrySummary = telemetrySummary,
                 permissionSnapshot = permissionSnapshot,
+                updateState = updateState,
+                workspaceState = workspaceState,
+                routineCount = routines.size,
+                activeTimerCount = liveTimers.size,
                 topApps = topApps,
                 recentAudits = auditLogs,
                 onBack = { navController.popBackStack() },
                 onRunQuickCommand = { cmd ->
                     navController.popBackStack()
                     viewModel.submitUserCommand(cmd, speakReply = false)
+                },
+                onRunMorningBriefing = {
+                    navController.popBackStack()
+                    viewModel.triggerMorningBriefing(speakReply = false)
+                },
+                onConnectGoogleWorkspace = {
+                    viewModel.connectGoogleWorkspace(context as? Activity) { req ->
+                        workspaceConsentLauncher.launch(req)
+                    }
+                },
+                onDisconnectGoogleWorkspace = {
+                    viewModel.disconnectGoogleWorkspace()
+                },
+                onRequestDefaultAssistantRole = launchDefaultAssistantSetup,
+                onCheckForUpdates = { feedUrl -> viewModel.checkForUpdates(feedUrl) },
+                onToggleAutoUpdate = { enabled, feedUrl -> viewModel.updateAutoUpdatePreferences(enabled, feedUrl) },
+                onStartPlayUpdate = {
+                    viewModel.appUpdateController.startPlayUpdateFlow(playUpdateLauncher)
+                },
+                onCompletePlayUpdate = {
+                    viewModel.appUpdateController.completePlayUpdate()
+                },
+                onOpenExternalUpdateUrl = { url ->
+                    runCatching {
+                        context.startActivity(viewModel.appUpdateController.openExternalReleaseOrStoreIntent(url))
+                    }
+                },
+                onNavigateRoutines = {
+                    navController.navigate(MaxxenRoutes.ROUTINES) { launchSingleTop = true }
                 },
                 onNavigateConversationHistory = {
                     navController.navigate(MaxxenRoutes.CONVERSATION_HISTORY) { launchSingleTop = true }
@@ -228,6 +332,39 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
             )
         }
 
+        composable(MaxxenRoutes.ROUTINES) {
+            RoutinesScreen(
+                routines = routines,
+                liveTimers = liveTimers,
+                onBack = { navController.popBackStack() },
+                onRunRoutine = { routineId ->
+                    navController.navigate(MaxxenRoutes.HUD) {
+                        popUpTo(MaxxenRoutes.HUD) { inclusive = false }
+                        launchSingleTop = true
+                    }
+                    viewModel.runRoutine(routineId, speakReply = false)
+                },
+                onToggleRoutine = { routine, enabled ->
+                    viewModel.toggleRoutineEnabled(routine, enabled)
+                },
+                onCreateRoutine = { name, voicePhrase, triggerType, hour, min, steps ->
+                    viewModel.createCustomRoutine(name, voicePhrase, triggerType, hour, min, steps)
+                },
+                onDeleteRoutine = { routineId ->
+                    viewModel.deleteRoutine(routineId)
+                },
+                onStartQuickTimer = { mins, label ->
+                    viewModel.startQuickTimer(mins, label)
+                },
+                onPauseOrResumeTimer = { timer ->
+                    viewModel.pauseOrResumeTimer(timer)
+                },
+                onCancelTimer = { id ->
+                    viewModel.cancelTimer(id)
+                },
+            )
+        }
+
         composable(MaxxenRoutes.CONVERSATION_HISTORY) {
             ConversationHistoryScreen(
                 sessions = sessions,
@@ -241,11 +378,25 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
         }
 
         composable(MaxxenRoutes.PERMISSIONS) {
+            val missingRuntime = viewModel.permissionManager.missingRuntimePermissions()
             PermissionsManagerScreen(
                 snapshot = permissionSnapshot,
+                hasMissingRuntimePermissions = missingRuntime.isNotEmpty(),
                 onBack = { navController.popBackStack() },
                 onRefresh = { viewModel.refreshPermissionsAndTelemetry() },
+                onGrantAllRuntimePermissions = {
+                    val toRequest = viewModel.permissionManager.missingRuntimePermissions()
+                    if (toRequest.isNotEmpty()) {
+                        multiPermLauncher.launch(toRequest)
+                    }
+                },
                 onRequestRuntimePermission = { perm -> runtimePermLauncher.launch(perm) },
+                onRequestDefaultAssistantRole = launchDefaultAssistantSetup,
+                onOpenBatteryOptimizationSettings = {
+                    runCatching {
+                        context.startActivity(viewModel.permissionManager.openBatteryOptimizationSettingsIntent())
+                    }
+                },
                 onOpenAccessibilitySettings = {
                     runCatching { context.startActivity(viewModel.permissionManager.openAccessibilitySettingsIntent()) }
                 },
@@ -273,9 +424,22 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 hasApiKey = hasApiKey,
                 isTestingConnection = isTestingConnection,
                 diagnostic = diagnostic,
+                savedBanner = aiConfigSavedBanner,
                 onBack = { navController.popBackStack() },
-                onSaveConfig = { key, url, model, stream, tools, vision, audio ->
-                    viewModel.updateAiAdvancedConfig(key, url, model, stream, tools, vision, audio)
+                onSaveConfig = { key, url, model, stream, tools, vision, audio, temp, maxTok, timeout, customSys ->
+                    viewModel.updateAiAdvancedConfig(
+                        apiKeyInput = key,
+                        baseUrl = url,
+                        modelId = model,
+                        streamingEnabled = stream,
+                        toolsEnabled = tools,
+                        visionEnabled = vision,
+                        audioInputEnabled = audio,
+                        temperature = temp,
+                        maxTokens = maxTok,
+                        requestTimeoutSeconds = timeout,
+                        customSystemPrompt = customSys,
+                    )
                 },
                 onRemoveKey = { viewModel.removeStoredApiKey() },
                 onTestConnection = { key, url, model ->

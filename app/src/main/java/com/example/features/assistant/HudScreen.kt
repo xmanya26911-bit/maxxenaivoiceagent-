@@ -43,6 +43,8 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -97,6 +99,10 @@ fun HudScreen(
     hasApiKey: Boolean,
     isMicLive: Boolean,
     isWakeActive: Boolean,
+    isDefaultAssistant: Boolean,
+    hasUpdateReady: Boolean,
+    workspaceConnected: Boolean,
+    liveTimers: List<LiveTimerUi>,
     liveTranscript: String,
     streamingReply: String,
     lastError: String?,
@@ -108,6 +114,8 @@ fun HudScreen(
     onScreenUnderstand: () -> Unit,
     onConfirmAction: (Boolean) -> Unit,
     onDismissError: () -> Unit,
+    onRunMorningBriefing: () -> Unit,
+    onOpenRoutines: () -> Unit,
     onOpenDashboard: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -131,6 +139,10 @@ fun HudScreen(
                 hasApiKey = hasApiKey,
                 isMicLive = isMicLive,
                 isWakeActive = isWakeActive,
+                isDefaultAssistant = isDefaultAssistant,
+                hasUpdateReady = hasUpdateReady,
+                workspaceConnected = workspaceConnected,
+                baseUrl = settings.baseUrl,
                 modelId = settings.modelId,
                 compact = isCompactPhone,
                 onToggleWakeWord = { onToggleWakeWord(!isWakeActive) },
@@ -173,12 +185,16 @@ fun HudScreen(
                         verticalArrangement = Arrangement.Center,
                     ) {
                         HudTelemetryReadout(
+                            liveTimers = liveTimers,
+                            workspaceConnected = workspaceConnected,
                             liveTranscript = liveTranscript,
                             streamingReply = streamingReply,
                             lastError = lastError,
                             pendingConfirmation = pendingConfirmation,
                             onConfirmAction = onConfirmAction,
                             onDismissError = onDismissError,
+                            onRunMorningBriefing = onRunMorningBriefing,
+                            onOpenRoutines = onOpenRoutines,
                             onQuickCommand = onSubmitText,
                         )
                     }
@@ -207,12 +223,16 @@ fun HudScreen(
                             .testTag("hud_waveform_orb"),
                     )
                     HudTelemetryReadout(
+                        liveTimers = liveTimers,
+                        workspaceConnected = workspaceConnected,
                         liveTranscript = liveTranscript,
                         streamingReply = streamingReply,
                         lastError = lastError,
                         pendingConfirmation = pendingConfirmation,
                         onConfirmAction = onConfirmAction,
                         onDismissError = onDismissError,
+                        onRunMorningBriefing = onRunMorningBriefing,
+                        onOpenRoutines = onOpenRoutines,
                         onQuickCommand = onSubmitText,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
@@ -246,6 +266,10 @@ private fun HudMainHeader(
     hasApiKey: Boolean,
     isMicLive: Boolean,
     isWakeActive: Boolean,
+    isDefaultAssistant: Boolean,
+    hasUpdateReady: Boolean,
+    workspaceConnected: Boolean,
+    baseUrl: String,
     modelId: String,
     compact: Boolean,
     onToggleWakeWord: () -> Unit,
@@ -253,6 +277,9 @@ private fun HudMainHeader(
 ) {
     val grayscaleFilter = remember {
         ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+    }
+    val endpointHost = remember(baseUrl) {
+        baseUrl.removePrefix("https://").removePrefix("http://").substringBefore('/').ifBlank { "AI" }
     }
 
     Column(
@@ -294,7 +321,7 @@ private fun HudMainHeader(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = modelId.substringAfterLast('/'),
+                        text = "${modelId.substringAfterLast('/')} • $endpointHost",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                         maxLines = 1,
@@ -359,7 +386,7 @@ private fun HudMainHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             HudStatusChip(
-                label = if (hasApiKey) "BLUESMINDS LINKED" else "API KEY REQUIRED",
+                label = if (hasApiKey) "API KEYSTORED" else if (!baseUrl.contains("bluesminds.com", true)) "CUSTOM URL" else "API KEY REQUIRED",
                 accent = if (hasApiKey) PureWhite else SilverAccent,
                 pulsingDot = hasApiKey,
                 inverted = hasApiKey,
@@ -369,6 +396,25 @@ private fun HudMainHeader(
                 accent = if (isMicLive) PureWhite else TextMuted,
                 pulsingDot = isMicLive,
             )
+            if (isDefaultAssistant) {
+                HudStatusChip(
+                    label = "SYSTEM ASSISTANT",
+                    accent = PureWhite,
+                )
+            }
+            if (workspaceConnected) {
+                HudStatusChip(
+                    label = "WORKSPACE LINKED",
+                    accent = PureWhite,
+                )
+            }
+            if (hasUpdateReady) {
+                HudStatusChip(
+                    label = "UPDATE READY",
+                    accent = PureWhite,
+                    inverted = true,
+                )
+            }
             HudStatusChip(
                 label = "WAKE: MAXXEN / HELLO AI",
                 accent = if (isWakeActive) PureWhite else TextMuted,
@@ -379,12 +425,16 @@ private fun HudMainHeader(
 
 @Composable
 private fun HudTelemetryReadout(
+    liveTimers: List<LiveTimerUi>,
+    workspaceConnected: Boolean,
     liveTranscript: String,
     streamingReply: String,
     lastError: String?,
     pendingConfirmation: PendingConfirmationRequest?,
     onConfirmAction: (Boolean) -> Unit,
     onDismissError: () -> Unit,
+    onRunMorningBriefing: () -> Unit,
+    onOpenRoutines: () -> Unit,
     onQuickCommand: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -466,18 +516,74 @@ private fun HudTelemetryReadout(
             }
         }
 
+        if (liveTimers.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                liveTimers.forEach { timer ->
+                    AssistChip(
+                        onClick = onOpenRoutines,
+                        leadingIcon = {
+                            Icon(Icons.Default.Timer, contentDescription = null, tint = PureBlack, modifier = Modifier.size(16.dp))
+                        },
+                        label = {
+                            Text(
+                                "${timer.entity.label}: ${timer.formattedRemaining}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = PureWhite,
+                            labelColor = PureBlack,
+                        ),
+                        border = BorderStroke(1.dp, PureWhite),
+                    )
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf(
-                "Battery status" to "What is my battery percentage?",
-                "Flashlight on" to "Turn on the flashlight",
-                "Open YouTube" to "Open YouTube",
-                "Time" to "What is the current time?",
-            ).forEach { (label, prompt) ->
+            AssistChip(
+                onClick = onRunMorningBriefing,
+                leadingIcon = { Icon(Icons.Default.WbSunny, contentDescription = null, tint = PureWhite, modifier = Modifier.size(16.dp)) },
+                label = { Text("Briefing", style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = MidnightCard,
+                    labelColor = PureWhite,
+                ),
+                border = BorderStroke(1.dp, HudBorderBright),
+                modifier = Modifier.testTag("hud_briefing_chip"),
+            )
+            AssistChip(
+                onClick = onOpenRoutines,
+                leadingIcon = { Icon(Icons.Default.Timer, contentDescription = null, tint = PureWhite, modifier = Modifier.size(16.dp)) },
+                label = { Text("Routines", style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = MidnightCard,
+                    labelColor = PureWhite,
+                ),
+                border = BorderStroke(1.dp, HudBorder),
+                modifier = Modifier.testTag("hud_routines_chip"),
+            )
+            val dynamicChips = buildList {
+                if (workspaceConnected) {
+                    add("Calendar" to "Show my upcoming Google Calendar events")
+                    add("Unread Mail" to "Read my recent unread Gmail emails")
+                }
+                add("Battery status" to "What is my battery percentage?")
+                add("Flashlight on" to "Turn on the flashlight")
+                add("Open YouTube" to "Open YouTube")
+            }
+            dynamicChips.forEach { (label, prompt) ->
                 AssistChip(
                     onClick = { onQuickCommand(prompt) },
                     label = { Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },

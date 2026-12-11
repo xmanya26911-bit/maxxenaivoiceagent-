@@ -1,7 +1,9 @@
 package com.example.features.assistant
 
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.ai.AiMessage
@@ -12,15 +14,22 @@ import com.example.core.ai.ConnectionDiagnosticResult
 import com.example.core.ai.HindiHinglishNormalizer
 import com.example.core.automation.ActionSafetyLevel
 import com.example.core.automation.ActionSafetyPolicy
+import com.example.core.automation.AlarmTimerManager
 import com.example.core.automation.AndroidToolRegistry
 import com.example.core.automation.PendingConfirmationRequest
+import com.example.core.automation.RoutineNotificationHelper
+import com.example.core.automation.RoutineScheduler
+import com.example.core.automation.RoutineStepCodec
+import com.example.core.automation.RoutineStepSpec
 import com.example.core.database.AppUsageEntity
 import com.example.core.database.AssistantMemoryEntity
 import com.example.core.database.AutomationAuditEntity
 import com.example.core.database.ChatMessageEntity
 import com.example.core.database.ConversationSessionEntity
+import com.example.core.database.CountdownTimerEntity
 import com.example.core.database.MaxxenDatabase
 import com.example.core.database.MemoryRepository
+import com.example.core.database.RoutineEntity
 import com.example.core.permissions.PermissionSnapshot
 import com.example.core.permissions.PermissionStatusManager
 import com.example.core.security.KeystoreSecretVault
@@ -29,12 +38,17 @@ import com.example.core.settings.AppSettingsDataStore
 import com.example.core.settings.MaxxenSettings
 import com.example.core.settings.PersonalityTone
 import com.example.core.settings.SttLanguageMode
+import com.example.core.update.AppUpdateController
+import com.example.core.update.AppUpdateState
 import com.example.core.voice.MaxxenAudioFeedback
 import com.example.core.voice.MaxxenSttManager
 import com.example.core.voice.MaxxenTtsManager
 import com.example.core.voice.TtsVoiceOption
 import com.example.core.wakeword.WakePhrase
 import com.example.core.wakeword.WakeWordEngine
+import com.example.core.workspace.GoogleWorkspaceClient
+import com.example.core.workspace.WorkspaceAuthManager
+import com.example.core.workspace.WorkspaceConnectionState
 import com.example.services.ScreenCaptureService
 import com.example.services.VoiceForegroundService
 import kotlinx.coroutines.CompletableDeferred
@@ -48,10 +62,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 enum class AssistantStatus(val label: String) {
     STANDBY("STANDBY"),
@@ -62,6 +78,12 @@ enum class AssistantStatus(val label: String) {
     ERROR("ERROR"),
 }
 
+data class LiveTimerUi(
+    val entity: CountdownTimerEntity,
+    val remainingSeconds: Long,
+    val formattedRemaining: String,
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MaxxenViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -71,8 +93,21 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
     private val database = MaxxenDatabase.getInstance(appContext)
     private val memoryRepository = MemoryRepository(database.maxxenDao())
     val permissionManager = PermissionStatusManager(appContext)
-    private val toolRegistry = AndroidToolRegistry(appContext, permissionManager, memoryRepository)
+    private val alarmTimerManager = AlarmTimerManager(appContext, memoryRepository)
+    private val routineScheduler = RoutineScheduler(appContext)
+    val workspaceAuthManager = WorkspaceAuthManager(appContext)
+    private val workspaceClient = GoogleWorkspaceClient(workspaceAuthManager)
+    private val toolRegistry = AndroidToolRegistry(
+        context = appContext,
+        permissionManager = permissionManager,
+        memoryRepository = memoryRepository,
+        alarmTimerManager = alarmTimerManager,
+        routineScheduler = routineScheduler,
+        workspaceAuthManager = workspaceAuthManager,
+        workspaceClient = workspaceClient,
+    )
     private val aiClient = BluesMindsClient(secretVault)
+    val appUpdateController = AppUpdateController(appContext)
     private val ttsManager = MaxxenTtsManager(appContext)
     private val sttManager = MaxxenSttManager(appContext)
     private val wakeWordEngine = WakeWordEngine(appContext, sttManager, ttsManager, viewModelScope)
@@ -113,6 +148,53 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = emptyList(),
     )
 
+    val routines: StateFlow<List<RoutineEntity>> = memoryRepository.routines.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val workspaceState: StateFlow<WorkspaceConnectionState> = workspaceAuthManager.connectionState
+
+    private val tickerFlow = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(1000L)
+        }
+    }
+
+    val liveTimers: StateFlow<List<LiveTimerUi>> = memoryRepository.timers
+        .flatMapLatest { timers ->
+            if (timers.isEmpty()) {
+                flowOf(emptyList())
+            } else {
+                tickerFlow.combine(flowOf(timers)) { now, list ->
+                    list.map { t ->
+                        val remMs = if (t.isRunning) {
+                            (t.targetEndEpochMs - now).coerceAtLeast(0L)
+                        } else {
+                            t.remainingMillis.coerceAtLeast(0L)
+                        }
+                        val remSec = (remMs / 1000L).coerceAtLeast(0L)
+                        val hrs = remSec / 3600
+                        val mins = (remSec % 3600) / 60
+                        val secs = remSec % 60
+                        val formatted = if (hrs > 0) {
+                            "%d:%02d:%02d".format(hrs, mins, secs)
+                        } else {
+                            "%02d:%02d".format(mins, secs)
+                        }
+                        LiveTimerUi(entity = t, remainingSeconds = remSec, formattedRemaining = formatted)
+                    }
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList(),
+        )
+
     val availableVoices: StateFlow<List<TtsVoiceOption>> = ttsManager.availableVoices
 
     private val _activeSessionId = MutableStateFlow("")
@@ -152,11 +234,19 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
     private val _isTestingConnection = MutableStateFlow(false)
     val isTestingConnection: StateFlow<Boolean> = _isTestingConnection.asStateFlow()
 
+    private val _aiConfigSavedBanner = MutableStateFlow<String?>(null)
+    val aiConfigSavedBanner: StateFlow<String?> = _aiConfigSavedBanner.asStateFlow()
+
+    val updateState: StateFlow<AppUpdateState> = appUpdateController.state
+
     private val _calibrationMessage = MutableStateFlow<String?>(null)
     val calibrationMessage: StateFlow<String?> = _calibrationMessage.asStateFlow()
 
     private val _deviceQuickTelemetry = MutableStateFlow("Battery & Network ready")
     val deviceQuickTelemetry: StateFlow<String> = _deviceQuickTelemetry.asStateFlow()
+
+    private val _pendingAssistListenLaunch = MutableStateFlow(false)
+    val pendingAssistListenLaunch: StateFlow<Boolean> = _pendingAssistListenLaunch.asStateFlow()
 
     val isWakeServiceActive: StateFlow<Boolean> = VoiceForegroundService.serviceActive
     val wakeStatusDetail: StateFlow<String> = wakeWordEngine.statusDetail
@@ -202,12 +292,30 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         VoiceForegroundService.sharedWakeEngine = wakeWordEngine
 
         viewModelScope.launch {
-            settingsStore.settingsFlow.first()
+            val loadedSettings = settingsStore.settingsFlow.first()
             secretVault.hasApiKeyFlow.first()
             _isInitialLoadReady.value = true
+
+            // Keep background wake-word standby active automatically when re-entering app
+            if (loadedSettings.wakeWordEnabled &&
+                permissionManager.hasPermission(android.Manifest.permission.RECORD_AUDIO) &&
+                !VoiceForegroundService.serviceActive.value
+            ) {
+                val threshold = minOf(loadedSettings.maxxenEnergyThreshold, loadedSettings.helloAiEnergyThreshold)
+                runCatching {
+                    VoiceForegroundService.startService(appContext, loadedSettings.wakeSensitivity, threshold)
+                }
+            }
+
+            if (loadedSettings.autoUpdateEnabled) {
+                appUpdateController.checkForUpdates(loadedSettings.updateManifestUrl)
+            }
         }
 
         viewModelScope.launch {
+            RoutineNotificationHelper.ensureChannel(appContext)
+            memoryRepository.seedDefaultRoutinesIfEmpty()
+            memoryRepository.getAllRoutines().forEach { routineScheduler.syncSchedule(it) }
             val session = memoryRepository.getOrCreateActiveSession()
             _activeSessionId.value = session.id
             settingsStore.setActiveSessionId(session.id)
@@ -357,6 +465,10 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
                 toolsEnabled = current.toolsEnabled,
                 visionEnabled = current.visionEnabled,
                 audioInputEnabled = current.audioInputEnabled,
+                temperature = current.temperature,
+                maxTokens = current.maxTokens,
+                requestTimeoutSeconds = current.requestTimeoutSeconds,
+                customSystemPrompt = current.customSystemPrompt,
             )
             settingsStore.setHasCompletedSetup(true)
             onComplete()
@@ -371,6 +483,10 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         toolsEnabled: Boolean,
         visionEnabled: Boolean,
         audioInputEnabled: Boolean,
+        temperature: Float,
+        maxTokens: Int,
+        requestTimeoutSeconds: Int,
+        customSystemPrompt: String,
     ) {
         viewModelScope.launch {
             if (!apiKeyInput.isNullOrBlank()) {
@@ -383,7 +499,14 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
                 toolsEnabled = toolsEnabled,
                 visionEnabled = visionEnabled,
                 audioInputEnabled = audioInputEnabled,
+                temperature = temperature,
+                maxTokens = maxTokens,
+                requestTimeoutSeconds = requestTimeoutSeconds,
+                customSystemPrompt = customSystemPrompt,
             )
+            _aiConfigSavedBanner.value = "Saved • Active on ${baseUrl.trim().removePrefix("https://").removePrefix("http://").substringBefore('/')} ($modelId)"
+            delay(3500L)
+            _aiConfigSavedBanner.value = null
         }
     }
 
@@ -406,17 +529,142 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
             )
             _connectionDiagnostic.value = result
             settingsStore.setLastTestedStatus(result.summary)
-            if (result.authOk && result.modelVerified) {
-                settingsStore.updateAiConfig(
-                    baseUrl = baseUrlOverride ?: current.baseUrl,
-                    modelId = modelOverride ?: current.modelId,
-                    streamingEnabled = result.streamingSupported,
-                    toolsEnabled = result.toolsSupported,
-                    visionEnabled = current.visionEnabled,
-                    audioInputEnabled = current.audioInputEnabled,
-                )
-            }
             _isTestingConnection.value = false
+        }
+    }
+
+    fun checkForUpdates(customFeedUrl: String = settings.value.updateManifestUrl) {
+        viewModelScope.launch {
+            if (customFeedUrl.trim() != settings.value.updateManifestUrl) {
+                settingsStore.updateAutoUpdateSettings(settings.value.autoUpdateEnabled, customFeedUrl)
+            }
+            appUpdateController.checkForUpdates(customFeedUrl)
+        }
+    }
+
+    fun updateAutoUpdatePreferences(enabled: Boolean, customFeedUrl: String) {
+        viewModelScope.launch {
+            settingsStore.updateAutoUpdateSettings(enabled, customFeedUrl)
+        }
+    }
+
+    fun handleSystemAssistantIntent(startListening: Boolean, resumeWake: Boolean) {
+        if (resumeWake && permissionManager.hasPermission(android.Manifest.permission.RECORD_AUDIO)) {
+            toggleWakeWordService(true)
+        }
+        if (startListening) {
+            _pendingAssistListenLaunch.value = true
+        }
+    }
+
+    fun consumePendingAssistLaunch() {
+        _pendingAssistListenLaunch.value = false
+    }
+
+    fun connectGoogleWorkspace(activity: Activity?, launchConsent: (IntentSenderRequest) -> Unit) {
+        workspaceAuthManager.beginAuthorization(activity, launchConsent)
+    }
+
+    fun onWorkspaceConsentResult(data: Intent?) {
+        workspaceAuthManager.handleConsentActivityResult(data)
+        viewModelScope.launch {
+            workspaceAuthManager.refreshAccountProfile()
+        }
+    }
+
+    fun disconnectGoogleWorkspace() {
+        workspaceAuthManager.disconnect()
+    }
+
+    fun runRoutine(routineId: String, speakReply: Boolean = false) {
+        viewModelScope.launch {
+            val routine = memoryRepository.getRoutineById(routineId) ?: return@launch
+            _assistantStatus.value = AssistantStatus.EXECUTING
+            _liveTranscript.value = "Routine: ${routine.name}"
+            _streamingReply.value = "Running ${routine.name}..."
+            val outcome = toolRegistry.evaluateAndExecute(
+                toolName = "run_routine",
+                argumentsJson = """{"name":"${routine.id}"}""",
+                userConfirmed = true,
+                persistAuditLogs = settings.value.saveAutomationLogs,
+            )
+            _streamingReply.value = outcome.resultMessage
+            finishWithResponse(outcome.resultMessage, speakReply)
+        }
+    }
+
+    fun toggleRoutineEnabled(routine: RoutineEntity, enabled: Boolean) {
+        viewModelScope.launch {
+            val updated = routine.copy(enabled = enabled)
+            memoryRepository.upsertRoutine(updated)
+            routineScheduler.syncSchedule(updated)
+        }
+    }
+
+    fun createCustomRoutine(
+        name: String,
+        voicePhrase: String,
+        triggerType: String,
+        scheduleHour: Int,
+        scheduleMinute: Int,
+        steps: List<RoutineStepSpec>,
+    ) {
+        viewModelScope.launch {
+            val entity = RoutineEntity(
+                id = "routine_${UUID.randomUUID().toString().take(8)}",
+                name = name.trim(),
+                description = steps.joinToString(" -> ") { it.label },
+                triggerType = triggerType,
+                voicePhrase = voicePhrase.trim(),
+                scheduleHour = scheduleHour,
+                scheduleMinute = scheduleMinute,
+                stepsJson = RoutineStepCodec.encode(steps),
+                enabled = true,
+                isBuiltIn = false,
+            )
+            memoryRepository.upsertRoutine(entity)
+            routineScheduler.syncSchedule(entity)
+        }
+    }
+
+    fun deleteRoutine(routineId: String) {
+        viewModelScope.launch {
+            routineScheduler.cancelSchedule(routineId)
+            memoryRepository.deleteRoutine(routineId)
+        }
+    }
+
+    fun startQuickTimer(minutes: Int, label: String) {
+        viewModelScope.launch {
+            alarmTimerManager.startTimer(minutes * 60, label)
+        }
+    }
+
+    fun pauseOrResumeTimer(timer: CountdownTimerEntity) {
+        viewModelScope.launch {
+            alarmTimerManager.pauseOrResumeTimer(timer)
+        }
+    }
+
+    fun cancelTimer(timerId: String) {
+        viewModelScope.launch {
+            alarmTimerManager.cancelTimer(timerId)
+        }
+    }
+
+    fun triggerMorningBriefing(speakReply: Boolean = false) {
+        viewModelScope.launch {
+            _assistantStatus.value = AssistantStatus.EXECUTING
+            _liveTranscript.value = "Morning Briefing"
+            _streamingReply.value = "Preparing your briefing..."
+            val outcome = toolRegistry.evaluateAndExecute(
+                toolName = "generate_morning_briefing",
+                argumentsJson = "{}",
+                userConfirmed = true,
+                persistAuditLogs = settings.value.saveAutomationLogs,
+            )
+            _streamingReply.value = outcome.resultMessage
+            finishWithResponse(outcome.resultMessage, speakReply)
         }
     }
 
@@ -654,6 +902,9 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
             useTools = currentSettings.toolsEnabled,
             allowVision = currentSettings.visionEnabled,
             allowAudio = currentSettings.audioInputEnabled,
+            temperature = currentSettings.temperature.toDouble(),
+            maxTokens = currentSettings.maxTokens,
+            timeoutSeconds = currentSettings.requestTimeoutSeconds,
         ).collect { ev ->
             when (ev) {
                 is AiStreamEvent.ContentDelta -> {
@@ -678,6 +929,10 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
                     toolsEnabled = false,
                     visionEnabled = currentSettings.visionEnabled,
                     audioInputEnabled = currentSettings.audioInputEnabled,
+                    temperature = currentSettings.temperature,
+                    maxTokens = currentSettings.maxTokens,
+                    requestTimeoutSeconds = currentSettings.requestTimeoutSeconds,
+                    customSystemPrompt = currentSettings.customSystemPrompt,
                 )
                 _streamingReply.value = ""
                 runAiTurn(
@@ -982,9 +1237,18 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
     ): String = buildString {
         appendLine("You are MAXXENVOICE — 'Your phone, controlled by intelligence.'")
         appendLine(settings.personalityTone.systemDirective)
-        appendLine("You control an Android phone through validated tools. When the user asks for an app, device setting, battery, time, flashlight, volume, media playback, notifications, screen context, calls, or messages, invoke the appropriate tool rather than guessing.")
+        if (settings.customSystemPrompt.isNotBlank()) {
+            appendLine(settings.customSystemPrompt)
+        }
+        appendLine("You control an Android phone through validated tools. When the user asks for an app, device setting, battery, time, flashlight, volume, media playback, notifications, screen context, calls, messages, alarms, timers, multi-step routines, Google Calendar, Gmail, Google Tasks, or a morning briefing, invoke the appropriate tool rather than guessing.")
         appendLine("Never claim you executed an action unless a tool actually returned success.")
         appendLine("Never ask for or store passwords, OTPs, PINs, or financial details.")
+        val ws = workspaceState.value
+        appendLine("Google Workspace status: ${if (ws.isConnected) "Connected (${ws.accountEmail ?: "authorized"})" else "Disconnected"}.")
+        val routineNames = routines.value.filter { it.enabled }.joinToString(", ") { it.name }
+        if (routineNames.isNotBlank()) {
+            appendLine("Active user routines: $routineNames.")
+        }
         if (memoryFacts.isNotEmpty()) {
             appendLine("\nRemembered user preferences:")
             memoryFacts.take(10).forEach { fact ->
@@ -995,6 +1259,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        appUpdateController.release()
         sttManager.cancel()
         ttsManager.release()
     }

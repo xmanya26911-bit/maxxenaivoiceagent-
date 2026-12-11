@@ -24,10 +24,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.Assistant
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -58,6 +62,7 @@ import com.example.features.common.HudCard
 import com.example.features.common.HudSectionHeader
 import com.example.features.common.HudStatusChip
 import com.example.features.common.HudTopBar
+import com.example.ui.theme.ElevatedHudSurface
 import com.example.ui.theme.HudBorder
 import com.example.ui.theme.HudBorderBright
 import com.example.ui.theme.MidnightCard
@@ -71,9 +76,13 @@ import com.example.ui.theme.TextSecondary
 @Composable
 fun PermissionsManagerScreen(
     snapshot: PermissionSnapshot,
+    hasMissingRuntimePermissions: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onGrantAllRuntimePermissions: () -> Unit,
     onRequestRuntimePermission: (String) -> Unit,
+    onRequestDefaultAssistantRole: () -> Unit,
+    onOpenBatteryOptimizationSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationListenerSettings: () -> Unit,
     onOpenWriteSettings: () -> Unit,
@@ -87,8 +96,8 @@ fun PermissionsManagerScreen(
             .navigationBarsPadding(),
     ) {
         HudTopBar(
-            title = "Permissions Manager",
-            subtitle = "Explicit Opt-In Android Capabilities",
+            title = "Permissions & Assistant Role",
+            subtitle = "${snapshot.grantedCount} of ${snapshot.totalCount} Capabilities Active",
             onBack = onBack,
             trailingAction = {
                 IconButton(
@@ -112,6 +121,77 @@ fun PermissionsManagerScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            HudCard(borderColor = HudBorderBright) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HudSectionHeader("All Permissions Setup", modifier = Modifier.weight(1f))
+                    HudStatusChip(
+                        label = "${snapshot.grantedCount}/${snapshot.totalCount} READY",
+                        accent = PureWhite,
+                        inverted = snapshot.grantedCount == snapshot.totalCount,
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Grant all standard Android runtime permissions in one flow, then set MAXXENVOICE as your Default Digital Assistant & exempt battery saver for full background operation.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onGrantAllRuntimePermissions,
+                    enabled = hasMissingRuntimePermissions,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PureWhite,
+                        contentColor = PureBlack,
+                        disabledContainerColor = ElevatedHudSurface,
+                        disabledContentColor = TextMuted,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("grant_all_permissions_button"),
+                ) {
+                    Icon(Icons.Default.DoneAll, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (hasMissingRuntimePermissions) {
+                            "Grant All Runtime Permissions"
+                        } else {
+                            "All Runtime Permissions Granted"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            HudSectionHeader("System Assistant & Background Mode")
+
+            PermissionRowCard(
+                icon = Icons.Default.Assistant,
+                title = "Default Digital Assistant App",
+                description = "Lets Android launch MAXXENVOICE automatically on corner swipe, headset assist, or power-button hold—just like Google Assistant.",
+                granted = snapshot.isDefaultAssistant,
+                actionLabel = if (snapshot.isDefaultAssistant) "Assistant Settings" else "Set as Default Assistant",
+                testTag = "set_default_assistant_button",
+                onAction = onRequestDefaultAssistantRole,
+            )
+
+            PermissionRowCard(
+                icon = Icons.Default.BatteryChargingFull,
+                title = "Unrestricted Background Battery",
+                description = "Recommended so Android battery savers do not kill background wake-word listening (MAXXEN / HELLO AI).",
+                granted = snapshot.batteryOptimizationIgnored,
+                actionLabel = if (snapshot.batteryOptimizationIgnored) "Manage Battery" else "Allow Unrestricted Battery",
+                testTag = "battery_optimization_button",
+                onAction = onOpenBatteryOptimizationSettings,
+            )
+
+            HudSectionHeader("Runtime Android Permissions")
+
             PermissionRowCard(
                 icon = Icons.Default.Mic,
                 title = "Microphone (RECORD_AUDIO)",
@@ -128,7 +208,7 @@ fun PermissionsManagerScreen(
                 PermissionRowCard(
                     icon = Icons.Default.Notifications,
                     title = "Notifications (POST_NOTIFICATIONS)",
-                    description = "Required on Android 13+ to display the persistent microphone activity status bar notice.",
+                    description = "Required on Android 13+ to display active background microphone status and boot resume notices.",
                     granted = snapshot.notificationsGranted,
                     actionLabel = if (snapshot.notificationsGranted) "Manage" else "Allow Notice",
                     onAction = {
@@ -161,6 +241,22 @@ fun PermissionsManagerScreen(
                     else onRequestRuntimePermission(Manifest.permission.CALL_PHONE)
                 },
             )
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PermissionRowCard(
+                    icon = Icons.Default.Bluetooth,
+                    title = "Bluetooth Status (BLUETOOTH_CONNECT)",
+                    description = "Allows reading Bluetooth adapter and connected audio state cleanly on Android 12+.",
+                    granted = snapshot.bluetoothGranted,
+                    actionLabel = if (snapshot.bluetoothGranted) "Manage" else "Grant Bluetooth",
+                    onAction = {
+                        if (snapshot.bluetoothGranted) onOpenAppSettings()
+                        else onRequestRuntimePermission(Manifest.permission.BLUETOOTH_CONNECT)
+                    },
+                )
+            }
+
+            HudSectionHeader("Advanced Device & Screen Access")
 
             PermissionRowCard(
                 icon = Icons.Default.AccessibilityNew,
@@ -210,6 +306,7 @@ private fun PermissionRowCard(
     description: String,
     granted: Boolean,
     actionLabel: String,
+    testTag: String? = null,
     onAction: () -> Unit,
 ) {
     HudCard(borderColor = if (granted) HudBorderBright else HudBorder) {
@@ -248,7 +345,9 @@ private fun PermissionRowCard(
         OutlinedButton(
             onClick = onAction,
             border = BorderStroke(1.dp, HudBorderBright),
-            modifier = Modifier.minimumInteractiveComponentSize(),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .let { mod -> if (testTag != null) mod.testTag(testTag) else mod },
         ) {
             Text(actionLabel, color = PureWhite)
         }

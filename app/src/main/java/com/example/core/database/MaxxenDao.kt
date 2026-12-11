@@ -76,4 +76,36 @@ interface MaxxenDao {
 
     @Query("DELETE FROM automation_audit_log")
     suspend fun clearAuditLogs()
+
+    // Agentic Routines
+    @Query("SELECT * FROM automation_routines ORDER BY isBuiltIn DESC, createdAt ASC")
+    fun observeRoutines(): Flow<List<RoutineEntity>>
+
+    @Query("SELECT * FROM automation_routines ORDER BY isBuiltIn DESC, createdAt ASC")
+    suspend fun getAllRoutines(): List<RoutineEntity>
+
+    @Query("SELECT * FROM automation_routines WHERE id = :id LIMIT 1")
+    suspend fun getRoutineById(id: String): RoutineEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRoutine(routine: RoutineEntity)
+
+    @Query("DELETE FROM automation_routines WHERE id = :id")
+    suspend fun deleteRoutine(id: String)
+
+    // Countdown Timers
+    @Query("SELECT * FROM countdown_timers ORDER BY createdAt ASC")
+    fun observeTimers(): Flow<List<CountdownTimerEntity>>
+
+    @Query("SELECT * FROM countdown_timers ORDER BY createdAt ASC")
+    suspend fun getAllTimers(): List<CountdownTimerEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTimer(timer: CountdownTimerEntity)
+
+    @Query("DELETE FROM countdown_timers WHERE id = :id")
+    suspend fun deleteTimer(id: String)
+
+    @Query("DELETE FROM countdown_timers")
+    suspend fun clearAllTimers()
 }

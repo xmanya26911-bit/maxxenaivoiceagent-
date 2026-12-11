@@ -12,8 +12,10 @@ import androidx.room.RoomDatabase
         AssistantMemoryEntity::class,
         AppUsageEntity::class,
         AutomationAuditEntity::class,
+        RoutineEntity::class,
+        CountdownTimerEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class MaxxenDatabase : RoomDatabase() {

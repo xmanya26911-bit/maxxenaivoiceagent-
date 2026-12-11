@@ -10,6 +10,8 @@ class MemoryRepository(private val dao: MaxxenDao) {
     val memories: Flow<List<AssistantMemoryEntity>> = dao.observeMemory()
     val topApps: Flow<List<AppUsageEntity>> = dao.observeTopApps(8)
     val auditLogs: Flow<List<AutomationAuditEntity>> = dao.observeAuditLogs()
+    val routines: Flow<List<RoutineEntity>> = dao.observeRoutines()
+    val timers: Flow<List<CountdownTimerEntity>> = dao.observeTimers()
 
     fun observeMessages(sessionId: String): Flow<List<ChatMessageEntity>> =
         dao.observeMessagesForSession(sessionId)
@@ -135,6 +137,97 @@ class MemoryRepository(private val dao: MaxxenDao) {
             ),
         )
     }
+
+    suspend fun seedDefaultRoutinesIfEmpty() {
+        if (dao.getAllRoutines().isNotEmpty()) return
+        val starters = listOf(
+            RoutineEntity(
+                id = "routine_morning_briefing",
+                name = "Morning Briefing",
+                description = "Daily calendar agenda, unread emails, open tasks, battery & weather-ready summary.",
+                triggerType = "SCHEDULED",
+                voicePhrase = "morning briefing",
+                scheduleHour = 7,
+                scheduleMinute = 30,
+                stepsJson = com.example.core.automation.RoutineStepCodec.encode(
+                    listOf(
+                        com.example.core.automation.RoutineStepSpec(
+                            label = "Generate Morning Briefing",
+                            toolName = "generate_morning_briefing",
+                            argumentsJson = "{}",
+                        ),
+                    ),
+                ),
+                enabled = true,
+                isBuiltIn = true,
+            ),
+            RoutineEntity(
+                id = "routine_deep_focus",
+                name = "Deep Focus Sprint",
+                description = "Silences media volume to 0% and starts a 25-minute Pomodoro focus timer.",
+                triggerType = "VOICE_PHRASE",
+                voicePhrase = "deep focus",
+                scheduleHour = -1,
+                scheduleMinute = 0,
+                stepsJson = com.example.core.automation.RoutineStepCodec.encode(
+                    listOf(
+                        com.example.core.automation.RoutineStepSpec(
+                            label = "Mute Media Volume",
+                            toolName = "set_media_volume",
+                            argumentsJson = """{"level":0}""",
+                        ),
+                        com.example.core.automation.RoutineStepSpec(
+                            label = "Start 25m Focus Timer",
+                            toolName = "set_timer",
+                            argumentsJson = """{"duration_seconds":1500,"label":"Deep Focus"}""",
+                        ),
+                    ),
+                ),
+                enabled = true,
+                isBuiltIn = true,
+            ),
+            RoutineEntity(
+                id = "routine_bedtime_lock",
+                name = "Bedtime Wind-Down",
+                description = "Turns off flashlight, lowers media volume to 15%, and shows your alarms.",
+                triggerType = "VOICE_PHRASE",
+                voicePhrase = "bedtime routine",
+                scheduleHour = 22,
+                scheduleMinute = 30,
+                stepsJson = com.example.core.automation.RoutineStepCodec.encode(
+                    listOf(
+                        com.example.core.automation.RoutineStepSpec(
+                            label = "Flashlight Off",
+                            toolName = "set_flashlight",
+                            argumentsJson = """{"enabled":false}""",
+                        ),
+                        com.example.core.automation.RoutineStepSpec(
+                            label = "Volume 15%",
+                            toolName = "set_media_volume",
+                            argumentsJson = """{"level":15}""",
+                        ),
+                        com.example.core.automation.RoutineStepSpec(
+                            label = "Check Device Battery",
+                            toolName = "get_battery_status",
+                            argumentsJson = "{}",
+                        ),
+                    ),
+                ),
+                enabled = false,
+                isBuiltIn = true,
+            ),
+        )
+        starters.forEach { dao.upsertRoutine(it) }
+    }
+
+    suspend fun getAllRoutines(): List<RoutineEntity> = dao.getAllRoutines()
+    suspend fun getRoutineById(id: String): RoutineEntity? = dao.getRoutineById(id)
+    suspend fun upsertRoutine(routine: RoutineEntity) = dao.upsertRoutine(routine)
+    suspend fun deleteRoutine(id: String) = dao.deleteRoutine(id)
+
+    suspend fun getAllTimers(): List<CountdownTimerEntity> = dao.getAllTimers()
+    suspend fun upsertTimer(timer: CountdownTimerEntity) = dao.upsertTimer(timer)
+    suspend fun deleteTimer(id: String) = dao.deleteTimer(id)
 
     suspend fun clearConversationHistory() {
         dao.clearAllMessages()

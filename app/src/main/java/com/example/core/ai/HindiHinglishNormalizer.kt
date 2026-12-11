@@ -41,6 +41,13 @@ object HindiHinglishNormalizer {
         Regex("कम करो|घटाओ") to "decrease",
         Regex("भेजो") to "send",
         Regex("पढ़ो|सुनाओ") to "read",
+        Regex("अलार्म") to "alarm",
+        Regex("टाइमर") to "timer",
+        Regex("सुबह") to "morning",
+        Regex("मीटिंग|कैलेंडर") to "calendar",
+        Regex("ईमेल|मेल") to "email",
+        Regex("टास्क|काम") to "task",
+        Regex("ब्रीफिंग") to "briefing",
     )
 
     private val hinglishIndicators = setOf(
@@ -49,6 +56,7 @@ object HindiHinglishNormalizer {
         "kam", "ghatao", "lagao", "samay", "gaana", "rok", "roko", "aage", "peeche",
         "mera", "meri", "mujhe", "kya", "hua", "hai", "pe", "par", "ko", "aur",
         "jalao", "bujhao", "chala", "chalao", "wapas", "jao", "dekho",
+        "alarm", "timer", "subah", "kal", "aaj", "baje", "bata", "likho", "jodo",
     )
 
     private val directIntentPatterns: List<Pair<Regex, (MatchResult) -> String>> = listOf(
@@ -119,6 +127,37 @@ object HindiHinglishNormalizer {
             } else {
                 "Compose a message to $contact saying: $body"
             }
+        },
+        Regex("""^(?:subah\s+|kal\s+)?(\d{1,2})(?::(\d{2}))?\s*(?:am|pm|baje)?\s*(?:ka\s+)?alarm\s+(?:lagao|set\s*karo).*$""", RegexOption.IGNORE_CASE) to { m ->
+            val hr = m.groupValues[1]
+            val min = m.groupValues[2].ifBlank { "00" }
+            val hasPm = m.value.contains("pm", true) || m.value.contains("shaam", true)
+            val suffix = if (hasPm) " PM" else " AM"
+            "Set an alarm for $hr:$min$suffix."
+        },
+        Regex("""^(\d{1,3})\s*(?:minute|min|minutes|second|sec|seconds|hour|hours|ghante)\s*(?:ka\s+)?timer\s+(?:lagao|set\s*karo|chalu\s*karo).*$""", RegexOption.IGNORE_CASE) to { m ->
+            val amount = m.groupValues[1]
+            val unit = when {
+                m.value.contains("hour", true) || m.value.contains("ghante", true) -> "hours"
+                m.value.contains("sec", true) -> "seconds"
+                else -> "minutes"
+            }
+            "Start a timer for $amount $unit."
+        },
+        Regex("""^(?:meri\s+|aaj\s+ki\s+)?(?:morning\s+|subah\s+ki\s+)?briefing\s+(?:sunao|batao|do|chalao).*$""", RegexOption.IGNORE_CASE) to {
+            "Give me my morning briefing."
+        },
+        Regex("""^(?:aaj\s+(?:ka|ki)\s+)?(?:schedule|calendar|meetings?)\s+(?:batao|dikhao|kya\s+hai|check\s+karo).*$""", RegexOption.IGNORE_CASE) to {
+            "Show my upcoming Google Calendar events."
+        },
+        Regex("""^(?:mere\s+)?unread\s+(?:emails?|mails?)\s+(?:padho|batao|check\s+karo).*$""", RegexOption.IGNORE_CASE) to {
+            "Read my recent unread Gmail emails."
+        },
+        Regex("""^(?:mere\s+)?tasks?\s+(?:batao|dikhao|kya\s+hain).*$""", RegexOption.IGNORE_CASE) to {
+            "List my open Google Tasks."
+        },
+        Regex("""^(.+?)\s+(?:routine|workflow)\s+(?:chalao|run\s*karo|start\s*karo)$""", RegexOption.IGNORE_CASE) to { m ->
+            "Run routine ${cleanTarget(m.groupValues[1])}."
         },
     )
 

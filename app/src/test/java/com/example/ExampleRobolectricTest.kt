@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -30,7 +31,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `compact phone displays setup, adapts HUD orb and controls, and opens Dashboard`() {
+    fun `compact phone displays setup, HUD, Auto-Update, All Permissions, and Custom AI Config`() {
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             composeTestRule.onAllNodesWithTag("setup_api_key_input").fetchSemanticsNodes().isNotEmpty()
         }
@@ -46,10 +47,64 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("hud_mic_fab").assertIsDisplayed()
         composeTestRule.onNodeWithTag("hud_text_input").assertIsDisplayed()
 
+        // Dashboard + Working Auto-Update button
         composeTestRule.onNodeWithTag("hud_dashboard_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithTag("dashboard_auto_update_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("dashboard_auto_update_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_auto_update_switch").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_workspace_connect_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_morning_briefing_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_auto_update_button").performClick()
+
+        // Navigate to Routines & Timers console and create a custom routine
+        composeTestRule.onNodeWithTag("nav_routines").performScrollTo().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithTag("routines_create_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("routines_create_button").assertIsDisplayed()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithTag("routine_card_routine_morning_briefing").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("routines_create_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithTag("routine_name_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("routine_name_input").performScrollTo().performTextReplacement("Evening Prep")
+        composeTestRule.onNodeWithTag("routine_save_button").performScrollTo().performClick()
+
+        // Return to Dashboard -> Permissions & Assistant Role Manager
+        composeTestRule.activityRule.scenario.onActivity { activity ->
+            activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithTag("nav_permissions").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("nav_permissions").performScrollTo().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithTag("grant_all_permissions_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("grant_all_permissions_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("set_default_assistant_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("battery_optimization_button").performScrollTo().assertIsDisplayed()
+
+        // Navigate back to Dashboard -> AI & API Configuration -> verify custom base URL & model
+        composeTestRule.activityRule.scenario.onActivity { activity ->
+            activity.onBackPressedDispatcher.onBackPressed()
+        }
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             composeTestRule.onAllNodesWithTag("nav_ai_config").fetchSemanticsNodes().isNotEmpty()
         }
-        composeTestRule.onNodeWithTag("nav_ai_config").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nav_ai_config").performScrollTo().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithTag("ai_config_base_url_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("ai_preset_openai").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("ai_config_base_url_input").performScrollTo()
+            .performTextReplacement("https://custom.llm.example.com/v1")
+        composeTestRule.onNodeWithTag("ai_config_model_input").performScrollTo()
+            .performTextReplacement("custom-model-v1")
+        composeTestRule.onNodeWithTag("ai_config_save_button").performScrollTo().performClick()
     }
 }

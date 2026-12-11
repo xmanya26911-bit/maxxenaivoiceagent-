@@ -4,8 +4,8 @@ import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
 /**
- * OpenAI-compatible request/response models for BluesMinds gateway
- * targeting nvidia/nemotron-3-nano-omni-30b-a3b-reasoning.
+ * OpenAI-compatible request/response models supporting BluesMinds
+ * and any custom OpenAI-compatible provider or local LLM server.
  */
 data class AiMessage(
     val role: String, // "system", "user", "assistant", "tool"
@@ -41,9 +41,11 @@ sealed class AiStreamEvent {
 }
 
 sealed class AiError(val userMessage: String, val technicalDetail: String = "") {
-    data object MissingApiKey : AiError("API key is not configured. Add your BluesMinds API key in AI Setup.")
+    data object MissingApiKey : AiError("API key is not configured. Add your API key in AI Setup or switch to a key-free custom endpoint.")
+    data class InvalidEndpoint(val detail: String) :
+        AiError("Invalid AI Base URL: $detail", detail)
     data class Unauthorized(val code: Int, val detail: String) :
-        AiError("Authentication failed (HTTP $code). Verify your BluesMinds API key.", detail)
+        AiError("Authentication failed (HTTP $code). Verify your API key for the configured Base URL.", detail)
     data class RateLimited(val detail: String) :
         AiError("Rate limit reached (HTTP 429). Please wait a moment and retry.", detail)
     data class ModelNotFound(val model: String, val detail: String) :
@@ -64,6 +66,7 @@ data class ConnectionDiagnosticResult(
     val visionSupported: Boolean,
     val latencyMs: Long,
     val summary: String,
+    val discoveredModels: List<String> = emptyList(),
     val error: AiError? = null,
 )
 

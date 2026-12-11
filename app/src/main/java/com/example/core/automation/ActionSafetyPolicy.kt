@@ -68,6 +68,8 @@ object ActionSafetyPolicy {
             "get_screen_context",
             "perform_accessibility_action",
             "set_screen_brightness",
+            "create_calendar_event",
+            "send_email",
             -> ActionSafetyLevel.LEVEL_2_CONFIRM
             else -> ActionSafetyLevel.LEVEL_1_SAFE
         }

@@ -19,8 +19,11 @@ import android.provider.Settings
 import android.view.KeyEvent
 import com.example.core.ai.AiToolDefinition
 import com.example.core.database.MemoryRepository
+import com.example.core.database.RoutineEntity
 import com.example.core.permissions.PermissionStatusManager
 import com.example.core.security.SensitiveDataFilter
+import com.example.core.workspace.GoogleWorkspaceClient
+import com.example.core.workspace.WorkspaceAuthManager
 import com.example.services.MaxxenAccessibilityService
 import com.example.services.MaxxenNotificationListenerService
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +39,10 @@ class AndroidToolRegistry(
     private val context: Context,
     private val permissionManager: PermissionStatusManager,
     private val memoryRepository: MemoryRepository,
+    private val alarmTimerManager: AlarmTimerManager,
+    private val routineScheduler: RoutineScheduler,
+    private val workspaceAuthManager: WorkspaceAuthManager,
+    private val workspaceClient: GoogleWorkspaceClient,
 ) {
     private var flashlightState: Boolean = false
 
@@ -200,6 +207,152 @@ class AndroidToolRegistry(
                 "required" to listOf("action"),
             ),
         ),
+        AiToolDefinition(
+            name = "set_alarm",
+            description = "Set a native Android alarm for a specific hour (0-23) and minute (0-59) with an optional label.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "hour" to mapOf("type" to "integer", "description" to "Hour in 24-hour format (0..23)"),
+                    "minute" to mapOf("type" to "integer", "description" to "Minute (0..59)"),
+                    "label" to mapOf("type" to "string", "description" to "Optional alarm label"),
+                ),
+                "required" to listOf("hour", "minute"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "show_alarms",
+            description = "Open the device Clock app to display all configured alarms.",
+            parametersSchemaJson = mapOf("type" to "object", "properties" to emptyMap<String, Any>()),
+        ),
+        AiToolDefinition(
+            name = "set_timer",
+            description = "Start a live countdown timer for a number of seconds or minutes.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "duration_seconds" to mapOf("type" to "integer", "description" to "Total timer duration in seconds"),
+                    "label" to mapOf("type" to "string", "description" to "Optional timer label (e.g., Tea, Focus)"),
+                ),
+                "required" to listOf("duration_seconds"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "manage_timers",
+            description = "List active timers or cancel all active timers ('list' or 'cancel_all').",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "action" to mapOf("type" to "string", "description" to "'list' or 'cancel_all'"),
+                ),
+            ),
+        ),
+        AiToolDefinition(
+            name = "list_routines",
+            description = "List saved multi-step MAXXENVOICE automation routines.",
+            parametersSchemaJson = mapOf("type" to "object", "properties" to emptyMap<String, Any>()),
+        ),
+        AiToolDefinition(
+            name = "create_routine",
+            description = "Create a custom MAXXENVOICE routine with a name, optional voice trigger, and a first tool step.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "name" to mapOf("type" to "string", "description" to "Routine name"),
+                    "voice_phrase" to mapOf("type" to "string", "description" to "Optional voice phrase to trigger routine"),
+                    "tool_name" to mapOf("type" to "string", "description" to "Safe tool name for the routine step"),
+                    "arguments_json" to mapOf("type" to "string", "description" to "JSON string of tool arguments"),
+                ),
+                "required" to listOf("name", "tool_name"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "run_routine",
+            description = "Execute a saved MAXXENVOICE routine by name or ID.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "name" to mapOf("type" to "string", "description" to "Routine name or ID"),
+                ),
+                "required" to listOf("name"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "get_calendar_events",
+            description = "Fetch upcoming events from the user's primary Google Calendar.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "hours_ahead" to mapOf("type" to "integer", "description" to "Lookahead hours (default 24)"),
+                    "max_results" to mapOf("type" to "integer", "description" to "Maximum events to return (default 6)"),
+                ),
+            ),
+        ),
+        AiToolDefinition(
+            name = "create_calendar_event",
+            description = "Create a Google Calendar event (requires user confirmation).",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "summary" to mapOf("type" to "string", "description" to "Event title"),
+                    "start_time" to mapOf("type" to "string", "description" to "ISO datetime or HH:mm time"),
+                    "duration_minutes" to mapOf("type" to "integer", "description" to "Duration in minutes (default 30)"),
+                    "location" to mapOf("type" to "string", "description" to "Optional location"),
+                ),
+                "required" to listOf("summary"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "read_unread_emails",
+            description = "Summarize recent unread Gmail messages safely (redacting sensitive codes).",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "max_results" to mapOf("type" to "integer", "description" to "Maximum unread emails (1..10)"),
+                ),
+            ),
+        ),
+        AiToolDefinition(
+            name = "send_email",
+            description = "Send an email or save a Gmail draft to a recipient (requires user confirmation).",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "to" to mapOf("type" to "string", "description" to "Recipient email address"),
+                    "subject" to mapOf("type" to "string", "description" to "Email subject"),
+                    "body" to mapOf("type" to "string", "description" to "Email body text"),
+                    "send_immediately" to mapOf("type" to "boolean", "description" to "true to send, false to save draft"),
+                ),
+                "required" to listOf("to", "subject", "body"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "list_google_tasks",
+            description = "List open tasks from the user's Google Tasks list.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "max_results" to mapOf("type" to "integer", "description" to "Maximum tasks to fetch"),
+                ),
+            ),
+        ),
+        AiToolDefinition(
+            name = "add_google_task",
+            description = "Add a new to-do item to Google Tasks.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "title" to mapOf("type" to "string", "description" to "Task title"),
+                    "notes" to mapOf("type" to "string", "description" to "Optional notes"),
+                ),
+                "required" to listOf("title"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "generate_morning_briefing",
+            description = "Generate a concise daily briefing combining time, battery, connectivity, Google Calendar events, unread Gmail highlights, and Google Tasks.",
+            parametersSchemaJson = mapOf("type" to "object", "properties" to emptyMap<String, Any>()),
+        ),
     )
 
     suspend fun evaluateAndExecute(
@@ -292,6 +445,18 @@ class AndroidToolRegistry(
                 val tgt = args.optString("target", "")
                 "Run accessibility action '$act' ${if (tgt.isNotBlank()) "on '$tgt'" else ""}".trim()
             }
+            "create_calendar_event" -> {
+                val title = args.optString("summary", "Event")
+                val start = args.optString("start_time", "next hour")
+                "Create Google Calendar event '$title' at $start"
+            }
+            "send_email" -> {
+                val to = args.optString("to", "recipient")
+                val subject = args.optString("subject", "(No subject)")
+                val immediate = args.optBoolean("send_immediately", true)
+                val verb = if (immediate) "Send email" else "Save Gmail draft"
+                "$verb to $to with subject \"$subject\""
+            }
             else -> "Execute $toolName"
         }
     }
@@ -327,6 +492,20 @@ class AndroidToolRegistry(
                 target = args.optString("target", ""),
                 text = args.optString("text", ""),
             )
+            "set_alarm" -> execSetAlarm(args)
+            "show_alarms" -> execShowAlarms()
+            "set_timer" -> execSetTimer(args)
+            "manage_timers" -> execManageTimers(args.optString("action", "list"))
+            "list_routines" -> execListRoutines()
+            "create_routine" -> execCreateRoutine(args)
+            "run_routine" -> execRunRoutine(args.optString("name", ""))
+            "get_calendar_events" -> execGetCalendarEvents(args)
+            "create_calendar_event" -> execCreateCalendarEvent(args)
+            "read_unread_emails" -> execReadUnreadEmails(args.optInt("max_results", 5))
+            "send_email" -> execSendEmail(args)
+            "list_google_tasks" -> execListGoogleTasks(args.optInt("max_results", 8))
+            "add_google_task" -> execAddGoogleTask(args)
+            "generate_morning_briefing" -> execMorningBriefing()
             else -> ToolExecutionOutcome(
                 toolName = toolName,
                 safetyLevel = ActionSafetyLevel.LEVEL_1_SAFE,
@@ -783,6 +962,238 @@ class AndroidToolRegistry(
             onSuccess = { ok("perform_accessibility_action", it, ActionSafetyLevel.LEVEL_2_CONFIRM) },
             onFailure = { fail("perform_accessibility_action", it.message ?: "Accessibility action failed.", ActionSafetyLevel.LEVEL_2_CONFIRM) },
         )
+    }
+
+    private fun execSetAlarm(args: JSONObject): ToolExecutionOutcome {
+        val hour = args.optInt("hour", 7)
+        val minute = args.optInt("minute", 0)
+        val label = args.optString("label", "")
+        return alarmTimerManager.setSystemAlarm(hour, minute, label).fold(
+            onSuccess = { ok("set_alarm", it) },
+            onFailure = { fail("set_alarm", "Could not set alarm: ${it.message ?: "Clock app unavailable"}") },
+        )
+    }
+
+    private fun execShowAlarms(): ToolExecutionOutcome {
+        return alarmTimerManager.showSystemAlarms().fold(
+            onSuccess = { ok("show_alarms", it) },
+            onFailure = { fail("show_alarms", "No Clock app available to show alarms.") },
+        )
+    }
+
+    private suspend fun execSetTimer(args: JSONObject): ToolExecutionOutcome {
+        val secs = when {
+            args.has("duration_seconds") -> args.optInt("duration_seconds", 60)
+            args.has("minutes") -> args.optInt("minutes", 1) * 60
+            else -> 60
+        }
+        val label = args.optString("label", "")
+        return alarmTimerManager.startTimer(secs, label).fold(
+            onSuccess = { timer ->
+                val pretty = AlarmTimerManager.formatDurationShort(secs)
+                ok("set_timer", "Started timer '${timer.label}' for $pretty.")
+            },
+            onFailure = { fail("set_timer", "Unable to start timer: ${it.message}") },
+        )
+    }
+
+    private suspend fun execManageTimers(action: String): ToolExecutionOutcome {
+        val timers = memoryRepository.getAllTimers()
+        return if (action.equals("cancel_all", true)) {
+            timers.forEach { alarmTimerManager.cancelTimer(it.id) }
+            ok("manage_timers", if (timers.isEmpty()) "No active timers to cancel." else "Cancelled ${timers.size} active timer(s).")
+        } else {
+            if (timers.isEmpty()) {
+                ok("manage_timers", "There are no active timers right now.")
+            } else {
+                val now = System.currentTimeMillis()
+                val summary = timers.joinToString("; ") { t ->
+                    val remSec = if (t.isRunning) ((t.targetEndEpochMs - now) / 1000L).coerceAtLeast(0L) else (t.remainingMillis / 1000L)
+                    "${t.label}: ${AlarmTimerManager.formatDurationShort(remSec.toInt())} remaining"
+                }
+                ok("manage_timers", "Active timers: $summary")
+            }
+        }
+    }
+
+    private suspend fun execListRoutines(): ToolExecutionOutcome {
+        val list = memoryRepository.getAllRoutines()
+        if (list.isEmpty()) return ok("list_routines", "No routines configured yet.")
+        val summary = list.joinToString("; ") { r ->
+            val state = if (r.enabled) "ON" else "OFF"
+            "${r.name} ($state)"
+        }
+        return ok("list_routines", "Saved routines: $summary")
+    }
+
+    private suspend fun execCreateRoutine(args: JSONObject): ToolExecutionOutcome {
+        val name = args.optString("name", "").trim()
+        val toolName = args.optString("tool_name", "").trim()
+        if (name.isBlank() || toolName.isBlank()) {
+            return fail("create_routine", "Routine name and tool_name are required.")
+        }
+        if (ActionSafetyPolicy.classifyTool(toolName) == ActionSafetyLevel.LEVEL_3_RESTRICTED) {
+            return fail("create_routine", "Cannot add restricted tool '$toolName' to a routine.", ActionSafetyLevel.LEVEL_3_RESTRICTED)
+        }
+        val voicePhrase = args.optString("voice_phrase", name.lowercase()).trim()
+        val argsJson = args.optString("arguments_json", "{}").ifBlank { "{}" }
+        val routine = RoutineEntity(
+            id = "routine_${UUID.randomUUID().toString().take(8)}",
+            name = name,
+            description = "Custom routine running $toolName",
+            triggerType = if (voicePhrase.isNotBlank()) "VOICE_PHRASE" else "MANUAL",
+            voicePhrase = voicePhrase,
+            stepsJson = RoutineStepCodec.encode(
+                listOf(RoutineStepSpec(label = "$toolName step", toolName = toolName, argumentsJson = argsJson)),
+            ),
+            enabled = true,
+            isBuiltIn = false,
+        )
+        memoryRepository.upsertRoutine(routine)
+        routineScheduler.syncSchedule(routine)
+        return ok("create_routine", "Created routine '${routine.name}'.")
+    }
+
+    private suspend fun execRunRoutine(nameOrId: String): ToolExecutionOutcome {
+        val q = nameOrId.trim()
+        if (q.isBlank()) return fail("run_routine", "Specify a routine name to run.")
+        val routines = memoryRepository.getAllRoutines()
+        val match = routines.firstOrNull { it.id == q || it.name.equals(q, true) }
+            ?: routines.firstOrNull { it.name.contains(q, true) || it.voicePhrase.equals(q, true) }
+            ?: return fail("run_routine", "No routine found matching '$q'.")
+
+        val steps = RoutineStepCodec.decode(match.stepsJson)
+        if (steps.isEmpty()) return fail("run_routine", "Routine '${match.name}' has no steps.")
+
+        val results = mutableListOf<String>()
+        for (step in steps) {
+            if (step.toolName == "run_routine") continue
+            val stepOutcome = evaluateAndExecute(
+                toolName = step.toolName,
+                argumentsJson = step.argumentsJson,
+                userConfirmed = false,
+                persistAuditLogs = true,
+            )
+            results.add(stepOutcome.resultMessage)
+        }
+        memoryRepository.upsertRoutine(match.copy(lastRunAt = System.currentTimeMillis()))
+        return ok("run_routine", "Executed '${match.name}': " + results.joinToString(" "))
+    }
+
+    private suspend fun execGetCalendarEvents(args: JSONObject): ToolExecutionOutcome {
+        val hours = args.optInt("hours_ahead", 24)
+        val max = args.optInt("max_results", 6)
+        return workspaceClient.getUpcomingCalendarEvents(maxResults = max, hoursAhead = hours).fold(
+            onSuccess = { events ->
+                if (events.isEmpty()) {
+                    ok("get_calendar_events", "You have no upcoming calendar events in the next $hours hours.")
+                } else {
+                    val text = events.joinToString("; ") { ev ->
+                        val loc = ev.location?.takeIf { it.isNotBlank() }?.let { " at $it" }.orEmpty()
+                        "${ev.summary} (${ev.startIso.substringAfter('T').take(5).ifBlank { ev.startIso }})$loc"
+                    }
+                    ok("get_calendar_events", "Upcoming events: $text")
+                }
+            },
+            onFailure = { fail("get_calendar_events", it.message ?: "Unable to fetch Google Calendar events.") },
+        )
+    }
+
+    private suspend fun execCreateCalendarEvent(args: JSONObject): ToolExecutionOutcome {
+        val summary = args.optString("summary", "")
+        val start = args.optString("start_time", "")
+        val duration = args.optInt("duration_minutes", 30)
+        val location = args.optString("location", "").ifBlank { null }
+        val desc = args.optString("description", "").ifBlank { null }
+        return workspaceClient.createCalendarEvent(summary, start, duration, desc, location).fold(
+            onSuccess = { ev ->
+                ok("create_calendar_event", "Created Google Calendar event '${ev.summary}' starting at ${ev.startIso}.", ActionSafetyLevel.LEVEL_2_CONFIRM)
+            },
+            onFailure = { fail("create_calendar_event", it.message ?: "Failed to create event.", ActionSafetyLevel.LEVEL_2_CONFIRM) },
+        )
+    }
+
+    private suspend fun execReadUnreadEmails(maxResults: Int): ToolExecutionOutcome {
+        return workspaceClient.listUnreadEmails(maxResults).fold(
+            onSuccess = { mails ->
+                if (mails.isEmpty()) {
+                    ok("read_unread_emails", "Your Gmail inbox has no unread messages.")
+                } else {
+                    val summary = mails.joinToString(" | ") { "${it.from.substringBefore('<').trim()}: ${it.subject}" }
+                    ok("read_unread_emails", "Recent unread emails: $summary")
+                }
+            },
+            onFailure = { fail("read_unread_emails", it.message ?: "Unable to read Gmail.") },
+        )
+    }
+
+    private suspend fun execSendEmail(args: JSONObject): ToolExecutionOutcome {
+        val to = args.optString("to", "").trim()
+        val subject = args.optString("subject", "").trim()
+        val body = args.optString("body", "").trim()
+        val sendNow = args.optBoolean("send_immediately", true)
+        if (to.isBlank()) {
+            return fail("send_email", "Recipient email address is required.", ActionSafetyLevel.LEVEL_2_CONFIRM)
+        }
+        return workspaceClient.sendOrDraftEmail(to, subject, body, sendNow).fold(
+            onSuccess = { msg -> ok("send_email", msg, ActionSafetyLevel.LEVEL_2_CONFIRM) },
+            onFailure = { fail("send_email", it.message ?: "Failed to send email.", ActionSafetyLevel.LEVEL_2_CONFIRM) },
+        )
+    }
+
+    private suspend fun execListGoogleTasks(maxResults: Int): ToolExecutionOutcome {
+        return workspaceClient.listGoogleTasks(maxResults).fold(
+            onSuccess = { tasks ->
+                if (tasks.isEmpty()) {
+                    ok("list_google_tasks", "You have no open Google Tasks.")
+                } else {
+                    ok("list_google_tasks", "Open Google Tasks: " + tasks.joinToString("; ") { it.title })
+                }
+            },
+            onFailure = { fail("list_google_tasks", it.message ?: "Unable to fetch Google Tasks.") },
+        )
+    }
+
+    private suspend fun execAddGoogleTask(args: JSONObject): ToolExecutionOutcome {
+        val title = args.optString("title", "").trim()
+        val notes = args.optString("notes", "").trim().ifBlank { null }
+        if (title.isBlank()) return fail("add_google_task", "Task title is required.")
+        return workspaceClient.addGoogleTask(title, notes).fold(
+            onSuccess = { task -> ok("add_google_task", "Added Google Task: '${task.title}'.") },
+            onFailure = { fail("add_google_task", it.message ?: "Failed to add task.") },
+        )
+    }
+
+    private suspend fun execMorningBriefing(): ToolExecutionOutcome {
+        val timeMsg = execGetCurrentTime().resultMessage
+        val batMsg = execGetBatteryStatus().resultMessage
+        val netMsg = execGetConnectivityStatus().resultMessage
+        val parts = mutableListOf("Good day. $timeMsg $batMsg $netMsg")
+
+        if (workspaceAuthManager.connectionState.value.isConnected) {
+            workspaceClient.getUpcomingCalendarEvents(maxResults = 4, hoursAhead = 18).onSuccess { events ->
+                if (events.isEmpty()) {
+                    parts.add("Calendar: Your schedule is clear for the next 18 hours.")
+                } else {
+                    parts.add("Calendar (${events.size}): " + events.joinToString(", ") { it.summary } + ".")
+                }
+            }
+            workspaceClient.listUnreadEmails(maxResults = 3).onSuccess { mails ->
+                if (mails.isEmpty()) {
+                    parts.add("Gmail: Inbox clear.")
+                } else {
+                    parts.add("Gmail (${mails.size} unread): " + mails.joinToString(", ") { it.subject } + ".")
+                }
+            }
+            workspaceClient.listGoogleTasks(maxResults = 4).onSuccess { tasks ->
+                if (tasks.isNotEmpty()) {
+                    parts.add("Tasks (${tasks.size}): " + tasks.joinToString(", ") { it.title } + ".")
+                }
+            }
+        } else {
+            parts.add("Google Workspace is disconnected; connect it in the Dashboard for Calendar, Gmail, and Tasks in your briefing.")
+        }
+        return ok("generate_morning_briefing", parts.joinToString(" "))
     }
 
     private fun ok(

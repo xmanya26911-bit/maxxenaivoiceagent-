@@ -34,6 +34,13 @@ enum class PersonalityTone(val label: String, val systemDirective: String) {
     ),
 }
 
+data class AiProviderPreset(
+    val label: String,
+    val baseUrl: String,
+    val defaultModel: String,
+    val requiresApiKey: Boolean = true,
+)
+
 data class MaxxenSettings(
     val baseUrl: String = DEFAULT_BASE_URL,
     val modelId: String = DEFAULT_MODEL_ID,
@@ -41,6 +48,10 @@ data class MaxxenSettings(
     val toolsEnabled: Boolean = true,
     val visionEnabled: Boolean = false,
     val audioInputEnabled: Boolean = false,
+    val temperature: Float = 0.35f,
+    val maxTokens: Int = 2048,
+    val requestTimeoutSeconds: Int = 60,
+    val customSystemPrompt: String = "",
     val wakeWordEnabled: Boolean = false,
     val wakeSensitivity: Float = 0.62f,
     val wakeTimeoutSeconds: Int = 10,
@@ -58,10 +69,45 @@ data class MaxxenSettings(
     val hasCompletedSetup: Boolean = false,
     val lastTestedStatus: String = "Untested",
     val activeSessionId: String = "",
+    val autoUpdateEnabled: Boolean = true,
+    val updateManifestUrl: String = "",
 ) {
     companion object {
         const val DEFAULT_BASE_URL = "https://api.bluesminds.com/v1"
         const val DEFAULT_MODEL_ID = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+
+        val PROVIDER_PRESETS = listOf(
+            AiProviderPreset(
+                label = "BluesMinds",
+                baseUrl = DEFAULT_BASE_URL,
+                defaultModel = DEFAULT_MODEL_ID,
+                requiresApiKey = true,
+            ),
+            AiProviderPreset(
+                label = "OpenAI",
+                baseUrl = "https://api.openai.com/v1",
+                defaultModel = "gpt-4o-mini",
+                requiresApiKey = true,
+            ),
+            AiProviderPreset(
+                label = "OpenRouter",
+                baseUrl = "https://openrouter.ai/api/v1",
+                defaultModel = "nvidia/nemotron-3-nano-30b-a3b:free",
+                requiresApiKey = true,
+            ),
+            AiProviderPreset(
+                label = "Groq",
+                baseUrl = "https://api.groq.com/openai/v1",
+                defaultModel = "llama-3.3-70b-versatile",
+                requiresApiKey = true,
+            ),
+            AiProviderPreset(
+                label = "Local Ollama",
+                baseUrl = "http://10.0.2.2:11434/v1",
+                defaultModel = "llama3.2",
+                requiresApiKey = false,
+            ),
+        )
     }
 }
 
@@ -74,6 +120,10 @@ class AppSettingsDataStore(private val context: Context) {
         val TOOLS = booleanPreferencesKey("tools_enabled")
         val VISION = booleanPreferencesKey("vision_enabled")
         val AUDIO_INPUT = booleanPreferencesKey("audio_input_enabled")
+        val TEMPERATURE = floatPreferencesKey("ai_temperature")
+        val MAX_TOKENS = intPreferencesKey("ai_max_tokens")
+        val TIMEOUT_SECONDS = intPreferencesKey("ai_timeout_seconds")
+        val CUSTOM_SYSTEM_PROMPT = stringPreferencesKey("ai_custom_system_prompt")
         val WAKE_WORD = booleanPreferencesKey("wake_word_enabled")
         val WAKE_SENSITIVITY = floatPreferencesKey("wake_sensitivity")
         val WAKE_TIMEOUT = intPreferencesKey("wake_timeout_seconds")
@@ -91,6 +141,8 @@ class AppSettingsDataStore(private val context: Context) {
         val SETUP_DONE = booleanPreferencesKey("has_completed_setup")
         val LAST_STATUS = stringPreferencesKey("last_tested_status")
         val ACTIVE_SESSION_ID = stringPreferencesKey("active_session_id")
+        val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
+        val UPDATE_MANIFEST_URL = stringPreferencesKey("update_manifest_url")
     }
 
     val settingsFlow: Flow<MaxxenSettings> = context.settingsDataStore.data.map { prefs ->
@@ -103,6 +155,10 @@ class AppSettingsDataStore(private val context: Context) {
             toolsEnabled = prefs[Keys.TOOLS] ?: true,
             visionEnabled = prefs[Keys.VISION] ?: false,
             audioInputEnabled = prefs[Keys.AUDIO_INPUT] ?: false,
+            temperature = (prefs[Keys.TEMPERATURE] ?: 0.35f).coerceIn(0f, 1.5f),
+            maxTokens = (prefs[Keys.MAX_TOKENS] ?: 2048).coerceIn(128, 8192),
+            requestTimeoutSeconds = (prefs[Keys.TIMEOUT_SECONDS] ?: 60).coerceIn(15, 180),
+            customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: "",
             wakeWordEnabled = prefs[Keys.WAKE_WORD] ?: false,
             wakeSensitivity = prefs[Keys.WAKE_SENSITIVITY] ?: 0.62f,
             wakeTimeoutSeconds = prefs[Keys.WAKE_TIMEOUT] ?: 10,
@@ -124,6 +180,8 @@ class AppSettingsDataStore(private val context: Context) {
             hasCompletedSetup = prefs[Keys.SETUP_DONE] ?: false,
             lastTestedStatus = prefs[Keys.LAST_STATUS] ?: "Untested",
             activeSessionId = prefs[Keys.ACTIVE_SESSION_ID] ?: "",
+            autoUpdateEnabled = prefs[Keys.AUTO_UPDATE_ENABLED] ?: true,
+            updateManifestUrl = prefs[Keys.UPDATE_MANIFEST_URL] ?: "",
         )
     }
 
@@ -134,6 +192,10 @@ class AppSettingsDataStore(private val context: Context) {
         toolsEnabled: Boolean,
         visionEnabled: Boolean,
         audioInputEnabled: Boolean,
+        temperature: Float = 0.35f,
+        maxTokens: Int = 2048,
+        requestTimeoutSeconds: Int = 60,
+        customSystemPrompt: String = "",
     ) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.BASE_URL] = baseUrl.trim().trimEnd('/')
@@ -142,6 +204,10 @@ class AppSettingsDataStore(private val context: Context) {
             prefs[Keys.TOOLS] = toolsEnabled
             prefs[Keys.VISION] = visionEnabled
             prefs[Keys.AUDIO_INPUT] = audioInputEnabled
+            prefs[Keys.TEMPERATURE] = temperature.coerceIn(0f, 1.5f)
+            prefs[Keys.MAX_TOKENS] = maxTokens.coerceIn(128, 8192)
+            prefs[Keys.TIMEOUT_SECONDS] = requestTimeoutSeconds.coerceIn(15, 180)
+            prefs[Keys.CUSTOM_SYSTEM_PROMPT] = customSystemPrompt.trim()
         }
     }
 
@@ -201,6 +267,13 @@ class AppSettingsDataStore(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.SAVE_HISTORY] = saveHistory
             prefs[Keys.SAVE_AUDIT] = saveAudit
+        }
+    }
+
+    suspend fun updateAutoUpdateSettings(autoUpdateEnabled: Boolean, updateManifestUrl: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_UPDATE_ENABLED] = autoUpdateEnabled
+            prefs[Keys.UPDATE_MANIFEST_URL] = updateManifestUrl.trim()
         }
     }
 }
