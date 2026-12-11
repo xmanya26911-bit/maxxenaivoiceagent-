@@ -1,0 +1,1001 @@
+package com.example.features.assistant
+
+import android.app.Application
+import android.content.Intent
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.ai.AiMessage
+import com.example.core.ai.AiStreamEvent
+import com.example.core.ai.AiToolCall
+import com.example.core.ai.BluesMindsClient
+import com.example.core.ai.ConnectionDiagnosticResult
+import com.example.core.ai.HindiHinglishNormalizer
+import com.example.core.automation.ActionSafetyLevel
+import com.example.core.automation.ActionSafetyPolicy
+import com.example.core.automation.AndroidToolRegistry
+import com.example.core.automation.PendingConfirmationRequest
+import com.example.core.database.AppUsageEntity
+import com.example.core.database.AssistantMemoryEntity
+import com.example.core.database.AutomationAuditEntity
+import com.example.core.database.ChatMessageEntity
+import com.example.core.database.ConversationSessionEntity
+import com.example.core.database.MaxxenDatabase
+import com.example.core.database.MemoryRepository
+import com.example.core.permissions.PermissionSnapshot
+import com.example.core.permissions.PermissionStatusManager
+import com.example.core.security.KeystoreSecretVault
+import com.example.core.security.SensitiveDataFilter
+import com.example.core.settings.AppSettingsDataStore
+import com.example.core.settings.MaxxenSettings
+import com.example.core.settings.PersonalityTone
+import com.example.core.settings.SttLanguageMode
+import com.example.core.voice.MaxxenAudioFeedback
+import com.example.core.voice.MaxxenSttManager
+import com.example.core.voice.MaxxenTtsManager
+import com.example.core.voice.TtsVoiceOption
+import com.example.core.wakeword.WakePhrase
+import com.example.core.wakeword.WakeWordEngine
+import com.example.services.ScreenCaptureService
+import com.example.services.VoiceForegroundService
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+enum class AssistantStatus(val label: String) {
+    STANDBY("STANDBY"),
+    LISTENING("LISTENING"),
+    PROCESSING("PROCESSING"),
+    EXECUTING("EXECUTING"),
+    SPEAKING("SPEAKING"),
+    ERROR("ERROR"),
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MaxxenViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val secretVault = KeystoreSecretVault(appContext)
+    private val settingsStore = AppSettingsDataStore(appContext)
+    private val database = MaxxenDatabase.getInstance(appContext)
+    private val memoryRepository = MemoryRepository(database.maxxenDao())
+    val permissionManager = PermissionStatusManager(appContext)
+    private val toolRegistry = AndroidToolRegistry(appContext, permissionManager, memoryRepository)
+    private val aiClient = BluesMindsClient(secretVault)
+    private val ttsManager = MaxxenTtsManager(appContext)
+    private val sttManager = MaxxenSttManager(appContext)
+    private val wakeWordEngine = WakeWordEngine(appContext, sttManager, ttsManager, viewModelScope)
+
+    val settings: StateFlow<MaxxenSettings> = settingsStore.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = MaxxenSettings(),
+    )
+
+    val hasApiKey: StateFlow<Boolean> = secretVault.hasApiKeyFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = false,
+    )
+
+    val sessions: StateFlow<List<ConversationSessionEntity>> = memoryRepository.sessions.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val memories: StateFlow<List<AssistantMemoryEntity>> = memoryRepository.memories.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val topApps: StateFlow<List<AppUsageEntity>> = memoryRepository.topApps.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val auditLogs: StateFlow<List<AutomationAuditEntity>> = memoryRepository.auditLogs.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val availableVoices: StateFlow<List<TtsVoiceOption>> = ttsManager.availableVoices
+
+    private val _activeSessionId = MutableStateFlow("")
+    val activeSessionId: StateFlow<String> = _activeSessionId.asStateFlow()
+
+    val currentMessages: StateFlow<List<ChatMessageEntity>> = _activeSessionId
+        .flatMapLatest { id ->
+            if (id.isBlank()) flowOf(emptyList()) else memoryRepository.observeMessages(id)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList(),
+        )
+
+    private val _assistantStatus = MutableStateFlow(AssistantStatus.STANDBY)
+    val assistantStatus: StateFlow<AssistantStatus> = _assistantStatus.asStateFlow()
+
+    private val _streamingReply = MutableStateFlow("")
+    val streamingReply: StateFlow<String> = _streamingReply.asStateFlow()
+
+    private val _liveTranscript = MutableStateFlow("")
+    val liveTranscript: StateFlow<String> = _liveTranscript.asStateFlow()
+
+    private val _pendingConfirmation = MutableStateFlow<PendingConfirmationRequest?>(null)
+    val pendingConfirmation: StateFlow<PendingConfirmationRequest?> = _pendingConfirmation.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _permissionSnapshot = MutableStateFlow(permissionManager.snapshot())
+    val permissionSnapshot: StateFlow<PermissionSnapshot> = _permissionSnapshot.asStateFlow()
+
+    private val _connectionDiagnostic = MutableStateFlow<ConnectionDiagnosticResult?>(null)
+    val connectionDiagnostic: StateFlow<ConnectionDiagnosticResult?> = _connectionDiagnostic.asStateFlow()
+
+    private val _isTestingConnection = MutableStateFlow(false)
+    val isTestingConnection: StateFlow<Boolean> = _isTestingConnection.asStateFlow()
+
+    private val _calibrationMessage = MutableStateFlow<String?>(null)
+    val calibrationMessage: StateFlow<String?> = _calibrationMessage.asStateFlow()
+
+    private val _deviceQuickTelemetry = MutableStateFlow("Battery & Network ready")
+    val deviceQuickTelemetry: StateFlow<String> = _deviceQuickTelemetry.asStateFlow()
+
+    val isWakeServiceActive: StateFlow<Boolean> = VoiceForegroundService.serviceActive
+    val wakeStatusDetail: StateFlow<String> = wakeWordEngine.statusDetail
+
+    val isMicLive: StateFlow<Boolean> = combine(
+        sttManager.isListening,
+        wakeWordEngine.isMicActive,
+    ) { sttOn, wakeOn -> sttOn || wakeOn }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = false,
+    )
+
+    val waveformEnergy: StateFlow<Float> = combine(
+        sttManager.rmsNormalized,
+        wakeWordEngine.ambientRms,
+        ttsManager.isSpeaking,
+        _assistantStatus,
+    ) { sttRms, wakeRms, speaking, status ->
+        when {
+            sttRms > 0.02f -> sttRms
+            speaking -> 0.58f
+            status == AssistantStatus.PROCESSING -> 0.42f
+            status == AssistantStatus.EXECUTING -> 0.65f
+            else -> wakeRms
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0f,
+    )
+
+    private var activeCommandJob: Job? = null
+    private var mediaProjectionResultCode: Int? = null
+    private var mediaProjectionDataIntent: Intent? = null
+    private var screenCaptureRequestLauncher: (() -> Unit)? = null
+    private var pendingScreenUnderstandAfterConsent: Boolean = false
+
+    private val _isInitialLoadReady = MutableStateFlow(false)
+    val isInitialLoadReady: StateFlow<Boolean> = _isInitialLoadReady.asStateFlow()
+
+    init {
+        VoiceForegroundService.sharedWakeEngine = wakeWordEngine
+
+        viewModelScope.launch {
+            settingsStore.settingsFlow.first()
+            secretVault.hasApiKeyFlow.first()
+            _isInitialLoadReady.value = true
+        }
+
+        viewModelScope.launch {
+            val session = memoryRepository.getOrCreateActiveSession()
+            _activeSessionId.value = session.id
+            settingsStore.setActiveSessionId(session.id)
+        }
+
+        viewModelScope.launch {
+            settings.collect { s ->
+                ttsManager.applyConfiguration(s.ttsSpeechRate, s.ttsPitch, s.ttsVoiceName)
+                wakeWordEngine.sensitivity = s.wakeSensitivity
+                wakeWordEngine.calibratedThreshold = minOf(s.maxxenEnergyThreshold, s.helloAiEnergyThreshold)
+            }
+        }
+
+        viewModelScope.launch {
+            sttManager.partialText.collect { partial ->
+                if (partial.isNotBlank()) {
+                    _liveTranscript.value = partial
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            ttsManager.isSpeaking.collect { speaking ->
+                if (!speaking && _assistantStatus.value == AssistantStatus.SPEAKING) {
+                    _assistantStatus.value = AssistantStatus.STANDBY
+                    wakeWordEngine.pausedForActiveCommand = false
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            VoiceForegroundService.wakeTriggers.collect { match ->
+                handleWakeWordTriggered(match.phrase, match.trailingCommand)
+            }
+        }
+
+        refreshPermissionsAndTelemetry()
+    }
+
+    fun registerScreenCaptureLauncher(launcher: () -> Unit) {
+        screenCaptureRequestLauncher = launcher
+    }
+
+    fun onMediaProjectionResult(resultCode: Int, data: Intent?) {
+        if (resultCode == android.app.Activity.RESULT_OK && data != null) {
+            mediaProjectionResultCode = resultCode
+            mediaProjectionDataIntent = data
+            refreshPermissionsAndTelemetry()
+            if (pendingScreenUnderstandAfterConsent) {
+                pendingScreenUnderstandAfterConsent = false
+                submitUserCommand("Inspect my screen and tell me what is visible.", speakReply = true)
+            }
+        } else {
+            pendingScreenUnderstandAfterConsent = false
+        }
+    }
+
+    fun refreshPermissionsAndTelemetry() {
+        _permissionSnapshot.value = permissionManager.snapshot(
+            screenCaptureReady = mediaProjectionDataIntent != null,
+        )
+        viewModelScope.launch {
+            val bat = toolRegistry.evaluateAndExecute(
+                toolName = "get_battery_status",
+                argumentsJson = "{}",
+                userConfirmed = true,
+                persistAuditLogs = false,
+            )
+            val net = toolRegistry.evaluateAndExecute(
+                toolName = "get_connectivity_status",
+                argumentsJson = "{}",
+                userConfirmed = true,
+                persistAuditLogs = false,
+            )
+            _deviceQuickTelemetry.value = "${bat.resultMessage} ${net.resultMessage}"
+        }
+    }
+
+    fun toggleWakeWordService(enable: Boolean) {
+        val current = settings.value
+        viewModelScope.launch {
+            settingsStore.updateWakeWordSettings(
+                enabled = enable,
+                sensitivity = current.wakeSensitivity,
+                timeoutSeconds = current.wakeTimeoutSeconds,
+            )
+            if (enable) {
+                val threshold = minOf(current.maxxenEnergyThreshold, current.helloAiEnergyThreshold)
+                VoiceForegroundService.startService(appContext, current.wakeSensitivity, threshold)
+            } else {
+                VoiceForegroundService.stopService(appContext)
+            }
+        }
+    }
+
+    fun updateWakeWordConfig(enabled: Boolean, sensitivity: Float, timeoutSeconds: Int) {
+        viewModelScope.launch {
+            settingsStore.updateWakeWordSettings(enabled, sensitivity, timeoutSeconds)
+            if (enabled) {
+                val threshold = minOf(settings.value.maxxenEnergyThreshold, settings.value.helloAiEnergyThreshold)
+                VoiceForegroundService.startService(appContext, sensitivity, threshold)
+            } else {
+                VoiceForegroundService.stopService(appContext)
+            }
+        }
+    }
+
+    fun calibrateWakePhrase(phrase: WakePhrase) {
+        viewModelScope.launch {
+            _calibrationMessage.value = "Listening... Say \"${phrase.displayName}\" clearly now."
+            val result = wakeWordEngine.recordCalibrationSample()
+            result.fold(
+                onSuccess = { threshold ->
+                    settingsStore.saveWakeCalibration(phrase.displayName, threshold)
+                    _calibrationMessage.value =
+                        "Calibrated ${phrase.displayName} (threshold ${"%.3f".format(threshold)})."
+                    if (settings.value.wakeWordEnabled) {
+                        VoiceForegroundService.startService(
+                            appContext,
+                            settings.value.wakeSensitivity,
+                            threshold,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _calibrationMessage.value = "Calibration failed: ${err.message}"
+                },
+            )
+        }
+    }
+
+    fun saveApiSetupAndEnter(
+        apiKey: String,
+        baseUrl: String,
+        modelId: String,
+        onComplete: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            if (apiKey.isNotBlank()) {
+                secretVault.saveApiKey(apiKey)
+            }
+            val current = settings.value
+            settingsStore.updateAiConfig(
+                baseUrl = baseUrl,
+                modelId = modelId,
+                streamingEnabled = current.streamingEnabled,
+                toolsEnabled = current.toolsEnabled,
+                visionEnabled = current.visionEnabled,
+                audioInputEnabled = current.audioInputEnabled,
+            )
+            settingsStore.setHasCompletedSetup(true)
+            onComplete()
+        }
+    }
+
+    fun updateAiAdvancedConfig(
+        apiKeyInput: String?,
+        baseUrl: String,
+        modelId: String,
+        streamingEnabled: Boolean,
+        toolsEnabled: Boolean,
+        visionEnabled: Boolean,
+        audioInputEnabled: Boolean,
+    ) {
+        viewModelScope.launch {
+            if (!apiKeyInput.isNullOrBlank()) {
+                secretVault.saveApiKey(apiKeyInput)
+            }
+            settingsStore.updateAiConfig(
+                baseUrl = baseUrl,
+                modelId = modelId,
+                streamingEnabled = streamingEnabled,
+                toolsEnabled = toolsEnabled,
+                visionEnabled = visionEnabled,
+                audioInputEnabled = audioInputEnabled,
+            )
+        }
+    }
+
+    fun removeStoredApiKey() {
+        viewModelScope.launch {
+            secretVault.clearApiKey()
+            settingsStore.setLastTestedStatus("API Key Removed")
+            _connectionDiagnostic.value = null
+        }
+    }
+
+    fun testConnection(apiKeyOverride: String? = null, baseUrlOverride: String? = null, modelOverride: String? = null) {
+        viewModelScope.launch {
+            _isTestingConnection.value = true
+            val current = settings.value
+            val result = aiClient.testConnectionAndCapabilities(
+                baseUrl = baseUrlOverride ?: current.baseUrl,
+                modelId = modelOverride ?: current.modelId,
+                apiKeyOverride = apiKeyOverride?.takeIf { it.isNotBlank() },
+            )
+            _connectionDiagnostic.value = result
+            settingsStore.setLastTestedStatus(result.summary)
+            if (result.authOk && result.modelVerified) {
+                settingsStore.updateAiConfig(
+                    baseUrl = baseUrlOverride ?: current.baseUrl,
+                    modelId = modelOverride ?: current.modelId,
+                    streamingEnabled = result.streamingSupported,
+                    toolsEnabled = result.toolsSupported,
+                    visionEnabled = current.visionEnabled,
+                    audioInputEnabled = current.audioInputEnabled,
+                )
+            }
+            _isTestingConnection.value = false
+        }
+    }
+
+    fun updateVoiceSettings(
+        speechRate: Float,
+        pitch: Float,
+        voiceName: String,
+        languageMode: SttLanguageMode,
+        personalityTone: PersonalityTone,
+    ) {
+        viewModelScope.launch {
+            settingsStore.updateVoiceSettings(speechRate, pitch, voiceName, languageMode, personalityTone)
+        }
+    }
+
+    fun speakTestSample() {
+        ttsManager.speak("MAXXENVOICE online. Ready for your command.")
+    }
+
+    fun startOrInterruptVoiceInput() {
+        // Interruptible speech (barge-in)
+        if (ttsManager.isSpeaking.value) {
+            ttsManager.stop()
+        }
+        if (sttManager.isListening.value) {
+            sttManager.stopListening()
+            _assistantStatus.value = AssistantStatus.STANDBY
+            wakeWordEngine.pausedForActiveCommand = false
+            return
+        }
+
+        if (!permissionManager.hasPermission(android.Manifest.permission.RECORD_AUDIO)) {
+            _lastError.value = "Microphone permission is required for voice commands."
+            _assistantStatus.value = AssistantStatus.ERROR
+            return
+        }
+
+        wakeWordEngine.pausedForActiveCommand = true
+        _lastError.value = null
+        _liveTranscript.value = ""
+        _assistantStatus.value = AssistantStatus.LISTENING
+
+        viewModelScope.launch {
+            MaxxenAudioFeedback.playActivationChime()
+            sttManager.startListening(
+                languageMode = settings.value.sttLanguageMode,
+                timeoutSeconds = settings.value.wakeTimeoutSeconds,
+                preferOffline = false,
+                onResult = { spoken ->
+                    _liveTranscript.value = spoken
+                    handleSpokenOrTextResult(spoken, speakReply = true)
+                },
+                onError = { errMsg ->
+                    _lastError.value = errMsg
+                    _assistantStatus.value = AssistantStatus.ERROR
+                    wakeWordEngine.pausedForActiveCommand = false
+                },
+            )
+        }
+    }
+
+    private fun handleWakeWordTriggered(phrase: WakePhrase?, trailingCommand: String) {
+        viewModelScope.launch {
+            if (ttsManager.isSpeaking.value) ttsManager.stop()
+            MaxxenAudioFeedback.playActivationChime()
+            if (trailingCommand.isNotBlank()) {
+                _liveTranscript.value = trailingCommand
+                submitUserCommand(trailingCommand, speakReply = true)
+            } else {
+                _assistantStatus.value = AssistantStatus.LISTENING
+                val greeting = if (phrase == WakePhrase.HELLO_AI) "I'm listening." else "Yes?"
+                ttsManager.speak(greeting) {
+                    viewModelScope.launch {
+                        delay(180L)
+                        sttManager.startListening(
+                            languageMode = settings.value.sttLanguageMode,
+                            timeoutSeconds = settings.value.wakeTimeoutSeconds,
+                            preferOffline = false,
+                            onResult = { spoken ->
+                                _liveTranscript.value = spoken
+                                handleSpokenOrTextResult(spoken, speakReply = true)
+                            },
+                            onError = { err ->
+                                _lastError.value = err
+                                _assistantStatus.value = AssistantStatus.STANDBY
+                                wakeWordEngine.pausedForActiveCommand = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleSpokenOrTextResult(rawText: String, speakReply: Boolean) {
+        // Check if waiting on Level 2 voice confirmation
+        val pending = _pendingConfirmation.value
+        if (pending != null) {
+            val lower = rawText.trim().lowercase()
+            if (lower in setOf("yes", "confirm", "approve", "ok", "okay", "haan", "ha", "karo")) {
+                resolvePendingConfirmation(approved = true)
+                return
+            } else if (lower in setOf("no", "cancel", "deny", "stop", "nahi", "mat karo")) {
+                resolvePendingConfirmation(approved = false)
+                return
+            }
+        }
+        submitUserCommand(rawText, speakReply)
+    }
+
+    fun submitUserCommand(rawInput: String, speakReply: Boolean = false) {
+        val clean = rawInput.trim()
+        if (clean.isEmpty()) return
+
+        activeCommandJob?.cancel()
+        activeCommandJob = viewModelScope.launch {
+            _lastError.value = null
+            _streamingReply.value = ""
+            _liveTranscript.value = clean
+
+            val sessionId = _activeSessionId.value.ifBlank {
+                memoryRepository.getOrCreateActiveSession().id.also { _activeSessionId.value = it }
+            }
+            val currentSettings = settings.value
+
+            // Level 3 hard safety policy gate before AI invocation
+            val restrictedReason = ActionSafetyPolicy.isRestrictedIntent(clean)
+            if (restrictedReason != null) {
+                memoryRepository.recordAudit(
+                    toolName = "policy_guard",
+                    rawArgs = clean,
+                    safetyLevel = ActionSafetyLevel.LEVEL_3_RESTRICTED.name,
+                    decisionStatus = "BLOCKED_POLICY",
+                    success = false,
+                    resultSummary = restrictedReason,
+                    persistLogs = currentSettings.saveAutomationLogs,
+                )
+                _streamingReply.value = restrictedReason
+                MaxxenAudioFeedback.playErrorChime()
+                finishWithResponse(restrictedReason, speakReply)
+                return@launch
+            }
+
+            // Hindi / Hinglish normalization pre-processor
+            val normalized = HindiHinglishNormalizer.normalize(clean)
+
+            memoryRepository.saveMessage(
+                sessionId = sessionId,
+                role = "user",
+                rawText = clean,
+                normalizedText = normalized.normalizedText,
+                detectedLanguage = normalized.detectedLanguage,
+                persistHistory = currentSettings.saveConversationHistory,
+            )
+
+            // Persist explicit user preference cues safely
+            if (clean.startsWith("remember that ", ignoreCase = true) ||
+                clean.startsWith("remember ", ignoreCase = true)
+            ) {
+                val fact = clean.replaceFirst(Regex("^remember(?:\\s+that)?\\s+", RegexOption.IGNORE_CASE), "")
+                memoryRepository.rememberFact(
+                    key = "user_note_${System.currentTimeMillis() % 10000}",
+                    value = fact,
+                    category = "PREFERENCE",
+                )
+            }
+
+            _assistantStatus.value = AssistantStatus.PROCESSING
+
+            val memoryFacts = memoryRepository.getAllMemoryFacts()
+            val recentMsgs = memoryRepository.getRecentContextMessages(sessionId, limit = 10)
+            val historyMsgs = if (
+                currentSettings.saveConversationHistory &&
+                recentMsgs.lastOrNull()?.role == "user" &&
+                recentMsgs.lastOrNull()?.rawText == clean
+            ) {
+                recentMsgs.dropLast(1)
+            } else {
+                recentMsgs
+            }
+            val systemPrompt = buildSystemPrompt(currentSettings, memoryFacts)
+
+            val aiMessages = mutableListOf(AiMessage(role = "system", content = systemPrompt))
+            for (msg in historyMsgs) {
+                if (msg.role == "user" || msg.role == "assistant") {
+                    aiMessages.add(
+                        AiMessage(
+                            role = msg.role,
+                            content = msg.normalizedText.ifBlank { msg.rawText },
+                        ),
+                    )
+                }
+            }
+            val promptContent = if (normalized.wasNormalized) {
+                "${normalized.normalizedText}\n(Original ${normalized.detectedLanguage} input: \"${normalized.rawText}\")"
+            } else {
+                normalized.normalizedText
+            }
+            aiMessages.add(AiMessage(role = "user", content = promptContent))
+
+            val tools = toolRegistry.getToolDefinitions()
+            runAiTurn(
+                sessionId = sessionId,
+                messages = aiMessages,
+                tools = tools,
+                currentSettings = currentSettings,
+                speakReply = speakReply,
+                depth = 0,
+            )
+        }
+    }
+
+    private suspend fun runAiTurn(
+        sessionId: String,
+        messages: MutableList<AiMessage>,
+        tools: List<com.example.core.ai.AiToolDefinition>,
+        currentSettings: MaxxenSettings,
+        speakReply: Boolean,
+        depth: Int,
+    ) {
+        if (depth > 3) {
+            finishWithResponse("Completed automation steps.", speakReply)
+            return
+        }
+
+        var completedEvent: AiStreamEvent.Completed? = null
+        var failedEvent: AiStreamEvent.Failed? = null
+
+        aiClient.streamChatCompletion(
+            baseUrl = currentSettings.baseUrl,
+            modelId = currentSettings.modelId,
+            messages = messages,
+            tools = tools,
+            useStreaming = currentSettings.streamingEnabled,
+            useTools = currentSettings.toolsEnabled,
+            allowVision = currentSettings.visionEnabled,
+            allowAudio = currentSettings.audioInputEnabled,
+        ).collect { ev ->
+            when (ev) {
+                is AiStreamEvent.ContentDelta -> {
+                    _streamingReply.value += ev.delta
+                }
+                is AiStreamEvent.ReasoningDelta -> {
+                    // Reasoning tokens kept internal so spoken/UI output remains concise
+                }
+                is AiStreamEvent.Completed -> completedEvent = ev
+                is AiStreamEvent.Failed -> failedEvent = ev
+            }
+        }
+
+        val err = failedEvent
+        if (err != null) {
+            // If gateway rejected tool_calling parameter, retry cleanly without tools
+            if (err.error is com.example.core.ai.AiError.GatewayRejectedFeature && currentSettings.toolsEnabled) {
+                settingsStore.updateAiConfig(
+                    baseUrl = currentSettings.baseUrl,
+                    modelId = currentSettings.modelId,
+                    streamingEnabled = currentSettings.streamingEnabled,
+                    toolsEnabled = false,
+                    visionEnabled = currentSettings.visionEnabled,
+                    audioInputEnabled = currentSettings.audioInputEnabled,
+                )
+                _streamingReply.value = ""
+                runAiTurn(
+                    sessionId = sessionId,
+                    messages = messages,
+                    tools = emptyList(),
+                    currentSettings = currentSettings.copy(toolsEnabled = false),
+                    speakReply = speakReply,
+                    depth = depth + 1,
+                )
+                return
+            }
+
+            _lastError.value = err.error.userMessage
+            _assistantStatus.value = AssistantStatus.ERROR
+            MaxxenAudioFeedback.playErrorChime()
+            wakeWordEngine.pausedForActiveCommand = false
+            return
+        }
+
+        val done = completedEvent ?: return
+        if (done.toolCalls.isEmpty()) {
+            val reply = done.fullText.ifBlank { "Done." }
+            _streamingReply.value = reply
+            memoryRepository.saveMessage(
+                sessionId = sessionId,
+                role = "assistant",
+                rawText = reply,
+                latencyMs = done.latencyMs,
+                persistHistory = currentSettings.saveConversationHistory,
+            )
+            memoryRepository.updateSessionSummary(sessionId, summary = reply.take(100))
+            finishWithResponse(reply, speakReply)
+            return
+        }
+
+        // Execute validated tool calls
+        _assistantStatus.value = AssistantStatus.EXECUTING
+        messages.add(
+            AiMessage(
+                role = "assistant",
+                content = done.fullText.ifBlank { null },
+                toolCalls = done.toolCalls,
+            ),
+        )
+
+        for (tc: AiToolCall in done.toolCalls) {
+            val outcome = toolRegistry.evaluateAndExecute(
+                toolName = tc.name,
+                argumentsJson = tc.argumentsJson,
+                userConfirmed = false,
+                persistAuditLogs = currentSettings.saveAutomationLogs,
+                screenCaptureProvider = { captureScreenSingleFrame() },
+            )
+
+            if (outcome.requiresConfirmation && outcome.pendingRequest != null) {
+                _pendingConfirmation.value = outcome.pendingRequest
+                _streamingReply.value = outcome.resultMessage
+                finishWithResponse(outcome.spokenResponseHint, speakReply = true)
+                return
+            }
+
+            memoryRepository.saveMessage(
+                sessionId = sessionId,
+                role = "tool",
+                rawText = outcome.resultMessage,
+                toolName = tc.name,
+                toolArgs = SensitiveDataFilter.redact(tc.argumentsJson),
+                persistHistory = currentSettings.saveConversationHistory,
+            )
+
+            messages.add(
+                AiMessage(
+                    role = "tool",
+                    toolCallId = tc.id,
+                    content = outcome.resultMessage,
+                ),
+            )
+
+            if (outcome.capturedImageBase64 != null && currentSettings.visionEnabled) {
+                messages.add(
+                    AiMessage(
+                        role = "user",
+                        content = "Analyze this captured Android screen and answer the user's request concisely.",
+                        imageBase64Jpeg = outcome.capturedImageBase64,
+                    ),
+                )
+            }
+        }
+
+        _streamingReply.value = ""
+        _assistantStatus.value = AssistantStatus.PROCESSING
+        runAiTurn(
+            sessionId = sessionId,
+            messages = messages,
+            tools = tools,
+            currentSettings = currentSettings,
+            speakReply = speakReply,
+            depth = depth + 1,
+        )
+    }
+
+    fun resolvePendingConfirmation(approved: Boolean) {
+        val pending = _pendingConfirmation.value ?: return
+        _pendingConfirmation.value = null
+        val currentSettings = settings.value
+        val sessionId = _activeSessionId.value
+
+        viewModelScope.launch {
+            if (!approved) {
+                memoryRepository.recordAudit(
+                    toolName = pending.toolName,
+                    rawArgs = pending.sanitizedArgs,
+                    safetyLevel = ActionSafetyLevel.LEVEL_2_CONFIRM.name,
+                    decisionStatus = "USER_DENIED",
+                    success = false,
+                    resultSummary = "Cancelled by user.",
+                    persistLogs = currentSettings.saveAutomationLogs,
+                )
+                val msg = "Action cancelled."
+                _streamingReply.value = msg
+                finishWithResponse(msg, speakReply = true)
+                return@launch
+            }
+
+            _assistantStatus.value = AssistantStatus.EXECUTING
+            MaxxenAudioFeedback.playConfirmChime()
+            val outcome = toolRegistry.evaluateAndExecute(
+                toolName = pending.toolName,
+                argumentsJson = pending.argumentsJson,
+                userConfirmed = true,
+                persistAuditLogs = currentSettings.saveAutomationLogs,
+                screenCaptureProvider = { captureScreenSingleFrame() },
+            )
+
+            if (sessionId.isNotBlank()) {
+                memoryRepository.saveMessage(
+                    sessionId = sessionId,
+                    role = "assistant",
+                    rawText = outcome.resultMessage,
+                    toolName = pending.toolName,
+                    persistHistory = currentSettings.saveConversationHistory,
+                )
+            }
+
+            if (outcome.capturedImageBase64 != null && currentSettings.visionEnabled) {
+                val visionMsgs = mutableListOf(
+                    AiMessage(role = "system", content = currentSettings.personalityTone.systemDirective),
+                    AiMessage(
+                        role = "user",
+                        content = "Explain what is visible on this Android screen concisely and suggest safe next actions.",
+                        imageBase64Jpeg = outcome.capturedImageBase64,
+                    ),
+                )
+                _streamingReply.value = ""
+                _assistantStatus.value = AssistantStatus.PROCESSING
+                runAiTurn(
+                    sessionId = sessionId,
+                    messages = visionMsgs,
+                    tools = emptyList(),
+                    currentSettings = currentSettings,
+                    speakReply = true,
+                    depth = 1,
+                )
+            } else {
+                _streamingReply.value = outcome.resultMessage
+                finishWithResponse(outcome.spokenResponseHint, speakReply = true)
+            }
+        }
+    }
+
+    fun requestScreenUnderstandingNow() {
+        if (mediaProjectionDataIntent == null) {
+            pendingScreenUnderstandAfterConsent = true
+            screenCaptureRequestLauncher?.invoke()
+            return
+        }
+        submitUserCommand("Inspect my screen and tell me what is visible.", speakReply = true)
+    }
+
+    private suspend fun captureScreenSingleFrame(): Result<String> {
+        val code = mediaProjectionResultCode
+        val data = mediaProjectionDataIntent
+        if (code == null || data == null) {
+            return Result.failure(IllegalStateException("MediaProjection screen capture consent has not been granted yet."))
+        }
+        // Android 14+ treats MediaProjection consent Intent tokens as single-use
+        mediaProjectionResultCode = null
+        mediaProjectionDataIntent = null
+        _permissionSnapshot.value = permissionManager.snapshot(screenCaptureReady = false)
+
+        val deferred = CompletableDeferred<Result<String>>()
+        ScreenCaptureService.pendingCaptureDeferred = deferred
+        val intent = Intent(appContext, ScreenCaptureService::class.java).apply {
+            putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, code)
+            putExtra(ScreenCaptureService.EXTRA_DATA, data)
+        }
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                appContext.startForegroundService(intent)
+            } else {
+                appContext.startService(intent)
+            }
+        }.onFailure { err ->
+            ScreenCaptureService.pendingCaptureDeferred = null
+            return Result.failure(err)
+        }
+        return withTimeoutOrNull(6000L) {
+            deferred.await()
+        } ?: run {
+            ScreenCaptureService.pendingCaptureDeferred = null
+            Result.failure(IllegalStateException("Screen capture timed out."))
+        }
+    }
+
+    private fun finishWithResponse(text: String, speakReply: Boolean) {
+        if (speakReply) {
+            _assistantStatus.value = AssistantStatus.SPEAKING
+            ttsManager.speak(text) {
+                if (_assistantStatus.value == AssistantStatus.SPEAKING) {
+                    _assistantStatus.value = AssistantStatus.STANDBY
+                }
+                wakeWordEngine.pausedForActiveCommand = false
+            }
+        } else {
+            _assistantStatus.value = AssistantStatus.STANDBY
+            wakeWordEngine.pausedForActiveCommand = false
+        }
+    }
+
+    fun stopSpeaking() {
+        ttsManager.stop()
+        _assistantStatus.value = AssistantStatus.STANDBY
+        wakeWordEngine.pausedForActiveCommand = false
+    }
+
+    fun startNewSession() {
+        viewModelScope.launch {
+            val created = memoryRepository.createNewSession("Session ${sessions.value.size + 1}")
+            _activeSessionId.value = created.id
+            settingsStore.setActiveSessionId(created.id)
+            _streamingReply.value = ""
+            _liveTranscript.value = ""
+        }
+    }
+
+    fun selectSession(sessionId: String) {
+        viewModelScope.launch {
+            _activeSessionId.value = sessionId
+            settingsStore.setActiveSessionId(sessionId)
+        }
+    }
+
+    fun updatePrivacyToggles(saveHistory: Boolean, saveAudit: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updatePrivacySettings(saveHistory, saveAudit)
+        }
+    }
+
+    fun deleteMemoryFact(key: String) {
+        viewModelScope.launch {
+            memoryRepository.forgetFact(key)
+        }
+    }
+
+    fun clearConversationHistory() {
+        viewModelScope.launch {
+            memoryRepository.clearConversationHistory()
+            val fresh = memoryRepository.getOrCreateActiveSession()
+            _activeSessionId.value = fresh.id
+            _streamingReply.value = ""
+        }
+    }
+
+    fun clearAuditLogs() {
+        viewModelScope.launch {
+            memoryRepository.clearAuditHistory()
+        }
+    }
+
+    fun wipeAllLocalData() {
+        viewModelScope.launch {
+            memoryRepository.wipeAllData()
+            secretVault.clearApiKey()
+            val fresh = memoryRepository.getOrCreateActiveSession()
+            _activeSessionId.value = fresh.id
+            _streamingReply.value = ""
+            _connectionDiagnostic.value = null
+        }
+    }
+
+    fun dismissError() {
+        _lastError.value = null
+        if (_assistantStatus.value == AssistantStatus.ERROR) {
+            _assistantStatus.value = AssistantStatus.STANDBY
+        }
+    }
+
+    private fun buildSystemPrompt(
+        settings: MaxxenSettings,
+        memoryFacts: List<AssistantMemoryEntity>,
+    ): String = buildString {
+        appendLine("You are MAXXENVOICE — 'Your phone, controlled by intelligence.'")
+        appendLine(settings.personalityTone.systemDirective)
+        appendLine("You control an Android phone through validated tools. When the user asks for an app, device setting, battery, time, flashlight, volume, media playback, notifications, screen context, calls, or messages, invoke the appropriate tool rather than guessing.")
+        appendLine("Never claim you executed an action unless a tool actually returned success.")
+        appendLine("Never ask for or store passwords, OTPs, PINs, or financial details.")
+        if (memoryFacts.isNotEmpty()) {
+            appendLine("\nRemembered user preferences:")
+            memoryFacts.take(10).forEach { fact ->
+                appendLine("- ${fact.memoryKey}: ${fact.memoryValue}")
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        sttManager.cancel()
+        ttsManager.release()
+    }
+}

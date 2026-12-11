@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">MAXXENVOICE</string>
+    <string name="accessibility_service_label">MAXXENVOICE UI Assistant</string>
+    <string name="accessibility_service_description">Optional user-enabled assistant service that reads non-sensitive visible UI labels and performs requested clicks, scrolling, and text entry. Never reads password fields or bypasses security prompts.</string>
+    <string name="notification_listener_label">MAXXENVOICE Notification Reader</string>
+    <string name="wake_service_channel_name">MAXXENVOICE Standby &amp; Mic</string>
+    <string name="wake_service_channel_desc">Displays active microphone and wake-word monitoring status.</string>
+    <string name="screen_capture_channel_name">MAXXENVOICE Screen Capture</string>
+    <string name="screen_capture_channel_desc">Active only during single-frame user-requested screen understanding.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "MAXXENVOICE",
+  "description": "Futuristic AI voice-control assistant for Android powered by BluesMinds and NVIDIA Nemotron with local wake-word detection, Hindi/Hinglish normalization, and validated phone automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

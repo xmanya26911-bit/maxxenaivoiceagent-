@@ -1,0 +1,351 @@
+package com.example
+
+import android.Manifest
+import android.content.Context
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.theme.PureBlack
+import com.example.features.assistant.HudScreen
+import com.example.features.assistant.MaxxenViewModel
+import com.example.features.dashboard.DashboardScreen
+import com.example.features.history.AutomationHistoryScreen
+import com.example.features.history.ConversationHistoryScreen
+import com.example.features.settings.AiConfigScreen
+import com.example.features.settings.FirstLaunchSetupScreen
+import com.example.features.settings.PermissionsManagerScreen
+import com.example.features.settings.PrivacySettingsScreen
+import com.example.features.settings.VoiceConfigScreen
+import com.example.features.settings.WakeWordSettingsScreen
+
+object MaxxenRoutes {
+    const val SETUP = "setup"
+    const val HUD = "hud"
+    const val DASHBOARD = "dashboard"
+    const val CONVERSATION_HISTORY = "conversation_history"
+    const val PERMISSIONS = "permissions"
+    const val AI_CONFIG = "ai_config"
+    const val VOICE_CONFIG = "voice_config"
+    const val WAKE_SETTINGS = "wake_settings"
+    const val AUTOMATION_HISTORY = "automation_history"
+    const val PRIVACY = "privacy"
+}
+
+@Composable
+fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
+    val context = LocalContext.current
+    val navController = rememberNavController()
+
+    val isInitialLoadReady by viewModel.isInitialLoadReady.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val hasApiKey by viewModel.hasApiKey.collectAsStateWithLifecycle()
+    val status by viewModel.assistantStatus.collectAsStateWithLifecycle()
+    val energy by viewModel.waveformEnergy.collectAsStateWithLifecycle()
+    val isMicLive by viewModel.isMicLive.collectAsStateWithLifecycle()
+    val isWakeActive by viewModel.isWakeServiceActive.collectAsStateWithLifecycle()
+    val wakeDetail by viewModel.wakeStatusDetail.collectAsStateWithLifecycle()
+    val liveTranscript by viewModel.liveTranscript.collectAsStateWithLifecycle()
+    val streamingReply by viewModel.streamingReply.collectAsStateWithLifecycle()
+    val lastError by viewModel.lastError.collectAsStateWithLifecycle()
+    val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
+    val permissionSnapshot by viewModel.permissionSnapshot.collectAsStateWithLifecycle()
+    val diagnostic by viewModel.connectionDiagnostic.collectAsStateWithLifecycle()
+    val isTestingConnection by viewModel.isTestingConnection.collectAsStateWithLifecycle()
+    val calibrationMessage by viewModel.calibrationMessage.collectAsStateWithLifecycle()
+    val telemetrySummary by viewModel.deviceQuickTelemetry.collectAsStateWithLifecycle()
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val activeSessionId by viewModel.activeSessionId.collectAsStateWithLifecycle()
+    val currentMessages by viewModel.currentMessages.collectAsStateWithLifecycle()
+    val memories by viewModel.memories.collectAsStateWithLifecycle()
+    val topApps by viewModel.topApps.collectAsStateWithLifecycle()
+    val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
+
+    val runtimePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        viewModel.refreshPermissionsAndTelemetry()
+    }
+
+    val wakePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        viewModel.refreshPermissionsAndTelemetry()
+        if (grants[Manifest.permission.RECORD_AUDIO] == true) {
+            viewModel.toggleWakeWordService(true)
+        }
+    }
+
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        viewModel.onMediaProjectionResult(res.resultCode, res.data)
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.registerScreenCaptureLauncher {
+            runCatching {
+                val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
+            }
+        }
+    }
+
+    if (!isInitialLoadReady) {
+        Box(modifier = Modifier.fillMaxSize().background(PureBlack))
+        return
+    }
+
+    val startDest = if (settings.hasCompletedSetup || hasApiKey) MaxxenRoutes.HUD else MaxxenRoutes.SETUP
+
+    NavHost(
+        navController = navController,
+        startDestination = startDest,
+    ) {
+        composable(MaxxenRoutes.SETUP) {
+            FirstLaunchSetupScreen(
+                settings = settings,
+                hasApiKey = hasApiKey,
+                isTestingConnection = isTestingConnection,
+                diagnostic = diagnostic,
+                onTestConnection = { key, url, model ->
+                    viewModel.testConnection(key, url, model)
+                },
+                onSaveAndContinue = { key, url, model ->
+                    viewModel.saveApiSetupAndEnter(key, url, model) {
+                        navController.navigate(MaxxenRoutes.HUD) {
+                            popUpTo(MaxxenRoutes.SETUP) { inclusive = true }
+                        }
+                    }
+                },
+                onSkipToHud = {
+                    viewModel.saveApiSetupAndEnter("", settings.baseUrl, settings.modelId) {
+                        navController.navigate(MaxxenRoutes.HUD) {
+                            popUpTo(MaxxenRoutes.SETUP) { inclusive = true }
+                        }
+                    }
+                },
+            )
+        }
+
+        composable(MaxxenRoutes.HUD) {
+            HudScreen(
+                status = status,
+                waveformEnergy = energy,
+                settings = settings,
+                hasApiKey = hasApiKey,
+                isMicLive = isMicLive,
+                isWakeActive = isWakeActive,
+                liveTranscript = liveTranscript,
+                streamingReply = streamingReply,
+                lastError = lastError,
+                pendingConfirmation = pendingConfirmation,
+                onMicOrbClick = {
+                    if (!viewModel.permissionManager.hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                        runtimePermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        viewModel.startOrInterruptVoiceInput()
+                    }
+                },
+                onStopSpeaking = { viewModel.stopSpeaking() },
+                onSubmitText = { cmd -> viewModel.submitUserCommand(cmd, speakReply = false) },
+                onToggleWakeWord = { enable ->
+                    if (enable && !viewModel.permissionManager.hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                        val perms = buildList {
+                            add(Manifest.permission.RECORD_AUDIO)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }.toTypedArray()
+                        wakePermLauncher.launch(perms)
+                    } else {
+                        viewModel.toggleWakeWordService(enable)
+                    }
+                },
+                onScreenUnderstand = { viewModel.requestScreenUnderstandingNow() },
+                onConfirmAction = { approved -> viewModel.resolvePendingConfirmation(approved) },
+                onDismissError = { viewModel.dismissError() },
+                onOpenDashboard = {
+                    viewModel.refreshPermissionsAndTelemetry()
+                    navController.navigate(MaxxenRoutes.DASHBOARD) { launchSingleTop = true }
+                },
+                onOpenSettings = {
+                    viewModel.refreshPermissionsAndTelemetry()
+                    navController.navigate(MaxxenRoutes.AI_CONFIG) { launchSingleTop = true }
+                },
+            )
+        }
+
+        composable(MaxxenRoutes.DASHBOARD) {
+            DashboardScreen(
+                settings = settings,
+                hasApiKey = hasApiKey,
+                isWakeActive = isWakeActive,
+                telemetrySummary = telemetrySummary,
+                permissionSnapshot = permissionSnapshot,
+                topApps = topApps,
+                recentAudits = auditLogs,
+                onBack = { navController.popBackStack() },
+                onRunQuickCommand = { cmd ->
+                    navController.popBackStack()
+                    viewModel.submitUserCommand(cmd, speakReply = false)
+                },
+                onNavigateConversationHistory = {
+                    navController.navigate(MaxxenRoutes.CONVERSATION_HISTORY) { launchSingleTop = true }
+                },
+                onNavigatePermissions = {
+                    viewModel.refreshPermissionsAndTelemetry()
+                    navController.navigate(MaxxenRoutes.PERMISSIONS) { launchSingleTop = true }
+                },
+                onNavigateAiConfig = {
+                    navController.navigate(MaxxenRoutes.AI_CONFIG) { launchSingleTop = true }
+                },
+                onNavigateVoiceConfig = {
+                    navController.navigate(MaxxenRoutes.VOICE_CONFIG) { launchSingleTop = true }
+                },
+                onNavigateWakeSettings = {
+                    navController.navigate(MaxxenRoutes.WAKE_SETTINGS) { launchSingleTop = true }
+                },
+                onNavigateAutomationHistory = {
+                    navController.navigate(MaxxenRoutes.AUTOMATION_HISTORY) { launchSingleTop = true }
+                },
+                onNavigatePrivacy = {
+                    navController.navigate(MaxxenRoutes.PRIVACY) { launchSingleTop = true }
+                },
+            )
+        }
+
+        composable(MaxxenRoutes.CONVERSATION_HISTORY) {
+            ConversationHistoryScreen(
+                sessions = sessions,
+                activeSessionId = activeSessionId,
+                messages = currentMessages,
+                onBack = { navController.popBackStack() },
+                onSelectSession = { viewModel.selectSession(it) },
+                onNewSession = { viewModel.startNewSession() },
+                onClearHistory = { viewModel.clearConversationHistory() },
+            )
+        }
+
+        composable(MaxxenRoutes.PERMISSIONS) {
+            PermissionsManagerScreen(
+                snapshot = permissionSnapshot,
+                onBack = { navController.popBackStack() },
+                onRefresh = { viewModel.refreshPermissionsAndTelemetry() },
+                onRequestRuntimePermission = { perm -> runtimePermLauncher.launch(perm) },
+                onOpenAccessibilitySettings = {
+                    runCatching { context.startActivity(viewModel.permissionManager.openAccessibilitySettingsIntent()) }
+                },
+                onOpenNotificationListenerSettings = {
+                    runCatching { context.startActivity(viewModel.permissionManager.openNotificationListenerSettingsIntent()) }
+                },
+                onOpenWriteSettings = {
+                    runCatching { context.startActivity(viewModel.permissionManager.openWriteSettingsIntent()) }
+                },
+                onRequestScreenCapture = {
+                    runCatching {
+                        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                        screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
+                    }
+                },
+                onOpenAppSettings = {
+                    runCatching { context.startActivity(viewModel.permissionManager.openAppDetailsIntent()) }
+                },
+            )
+        }
+
+        composable(MaxxenRoutes.AI_CONFIG) {
+            AiConfigScreen(
+                settings = settings,
+                hasApiKey = hasApiKey,
+                isTestingConnection = isTestingConnection,
+                diagnostic = diagnostic,
+                onBack = { navController.popBackStack() },
+                onSaveConfig = { key, url, model, stream, tools, vision, audio ->
+                    viewModel.updateAiAdvancedConfig(key, url, model, stream, tools, vision, audio)
+                },
+                onRemoveKey = { viewModel.removeStoredApiKey() },
+                onTestConnection = { key, url, model ->
+                    viewModel.testConnection(key, url, model)
+                },
+            )
+        }
+
+        composable(MaxxenRoutes.VOICE_CONFIG) {
+            VoiceConfigScreen(
+                settings = settings,
+                availableVoices = availableVoices,
+                onBack = { navController.popBackStack() },
+                onSaveVoice = { rate, pitch, voice, lang, tone ->
+                    viewModel.updateVoiceSettings(rate, pitch, voice, lang, tone)
+                },
+                onTestVoice = { viewModel.speakTestSample() },
+            )
+        }
+
+        composable(MaxxenRoutes.WAKE_SETTINGS) {
+            WakeWordSettingsScreen(
+                settings = settings,
+                isWakeServiceActive = isWakeActive,
+                wakeStatusDetail = wakeDetail,
+                calibrationMessage = calibrationMessage,
+                onBack = { navController.popBackStack() },
+                onUpdateWakeConfig = { enabled, sens, timeout ->
+                    if (enabled && !viewModel.permissionManager.hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                        val perms = buildList {
+                            add(Manifest.permission.RECORD_AUDIO)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }.toTypedArray()
+                        wakePermLauncher.launch(perms)
+                    } else {
+                        viewModel.updateWakeWordConfig(enabled, sens, timeout)
+                    }
+                },
+                onCalibratePhrase = { phrase ->
+                    if (!viewModel.permissionManager.hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                        runtimePermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        viewModel.calibrateWakePhrase(phrase)
+                    }
+                },
+            )
+        }
+
+        composable(MaxxenRoutes.AUTOMATION_HISTORY) {
+            AutomationHistoryScreen(
+                auditLogs = auditLogs,
+                onBack = { navController.popBackStack() },
+                onClearLogs = { viewModel.clearAuditLogs() },
+            )
+        }
+
+        composable(MaxxenRoutes.PRIVACY) {
+            PrivacySettingsScreen(
+                settings = settings,
+                memories = memories,
+                onBack = { navController.popBackStack() },
+                onToggleSaveHistory = { viewModel.updatePrivacyToggles(it, settings.saveAutomationLogs) },
+                onToggleSaveAudit = { viewModel.updatePrivacyToggles(settings.saveConversationHistory, it) },
+                onDeleteMemoryFact = { viewModel.deleteMemoryFact(it) },
+                onClearHistory = { viewModel.clearConversationHistory() },
+                onClearAuditLogs = { viewModel.clearAuditLogs() },
+                onWipeAllData = { viewModel.wipeAllLocalData() },
+            )
+        }
+    }
+}
