@@ -1,5 +1,7 @@
 package com.example.core.automation
 
+import com.example.core.web.WebCitation
+
 enum class ActionSafetyLevel(val label: String) {
     LEVEL_1_SAFE("Level 1 • Safe"),
     LEVEL_2_CONFIRM("Level 2 • Confirmation Required"),
@@ -23,6 +25,7 @@ data class ToolExecutionOutcome(
     val resultMessage: String,
     val spokenResponseHint: String = resultMessage,
     val capturedImageBase64: String? = null,
+    val citations: List<WebCitation> = emptyList(),
 )
 
 /**

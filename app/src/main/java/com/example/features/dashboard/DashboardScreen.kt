@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Assistant
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.History
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -115,6 +117,9 @@ fun DashboardScreen(
     onCompletePlayUpdate: () -> Unit,
     onOpenExternalUpdateUrl: (String?) -> Unit,
     onNavigateRoutines: () -> Unit,
+    onNavigateVision: () -> Unit,
+    onNavigateInterpreter: () -> Unit,
+    onRequestPinQuickSettingsTile: (() -> Unit)? = null,
     onNavigateConversationHistory: () -> Unit,
     onNavigatePermissions: () -> Unit,
     onNavigateAiConfig: () -> Unit,
@@ -486,6 +491,36 @@ fun DashboardScreen(
                         ),
                         border = BorderStroke(1.dp, HudBorder),
                     )
+                    AssistChip(
+                        onClick = { onRunQuickCommand("Turn on Do Not Disturb mode") },
+                        label = { Text("DND On") },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MidnightCard,
+                            labelColor = PureWhite,
+                        ),
+                        border = BorderStroke(1.dp, HudBorder),
+                    )
+                    AssistChip(
+                        onClick = { onRunQuickCommand("Turn off Do Not Disturb mode") },
+                        label = { Text("DND Off") },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MidnightCard,
+                            labelColor = TextSecondary,
+                        ),
+                        border = BorderStroke(1.dp, HudBorder),
+                    )
+                    if (onRequestPinQuickSettingsTile != null) {
+                        AssistChip(
+                            onClick = onRequestPinQuickSettingsTile,
+                            label = { Text("Pin Quick Tile") },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MidnightCard,
+                                labelColor = PureWhite,
+                            ),
+                            border = BorderStroke(1.dp, HudBorderBright),
+                            modifier = Modifier.testTag("dashboard_pin_tile_chip"),
+                        )
+                    }
                 }
             }
 
@@ -516,6 +551,20 @@ fun DashboardScreen(
             }
 
             HudSectionHeader("MAXXENVOICE Consoles")
+            ConsoleNavTile(
+                icon = Icons.Default.CameraAlt,
+                title = "Camera Vision & OCR Studio",
+                subtitle = "Live CameraX capture, Photo Picker Q&A & offline ML Kit OCR",
+                testTag = "nav_vision",
+                onClick = onNavigateVision,
+            )
+            ConsoleNavTile(
+                icon = Icons.Default.Translate,
+                title = "Live Voice Interpreter",
+                subtitle = "Real-time bilingual speech translator (${settings.interpreterTargetLanguage})",
+                testTag = "nav_interpreter",
+                onClick = onNavigateInterpreter,
+            )
             ConsoleNavTile(
                 icon = Icons.Default.Schedule,
                 title = "Routines & Live Timers",

@@ -10,6 +10,9 @@ import com.example.core.security.SensitiveDataFilter
 import com.example.core.update.UpdateManifestParser
 import com.example.core.wakeword.WakePhrase
 import com.example.core.wakeword.WakeWordMatcher
+import com.example.core.web.PublicUrlValidator
+import com.example.core.web.SafeMathEvaluator
+import com.example.core.web.WebAndWorldTools
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -59,6 +62,9 @@ class MaxxenCoreUnitTest {
         assertEquals(ActionSafetyLevel.LEVEL_1_SAFE, ActionSafetyPolicy.classifyTool("set_alarm"))
         assertEquals(ActionSafetyLevel.LEVEL_1_SAFE, ActionSafetyPolicy.classifyTool("set_timer"))
         assertEquals(ActionSafetyLevel.LEVEL_1_SAFE, ActionSafetyPolicy.classifyTool("generate_morning_briefing"))
+        assertEquals(ActionSafetyLevel.LEVEL_1_SAFE, ActionSafetyPolicy.classifyTool("web_search"))
+        assertEquals(ActionSafetyLevel.LEVEL_1_SAFE, ActionSafetyPolicy.classifyTool("get_weather_forecast"))
+        assertEquals(ActionSafetyLevel.LEVEL_1_SAFE, ActionSafetyPolicy.classifyTool("set_dnd_mode"))
         assertEquals(ActionSafetyLevel.LEVEL_2_CONFIRM, ActionSafetyPolicy.classifyTool("compose_message"))
         assertEquals(ActionSafetyLevel.LEVEL_2_CONFIRM, ActionSafetyPolicy.classifyTool("place_call"))
         assertEquals(ActionSafetyLevel.LEVEL_2_CONFIRM, ActionSafetyPolicy.classifyTool("create_calendar_event"))
@@ -159,5 +165,45 @@ class MaxxenCoreUnitTest {
         assertEquals(2, decoded.size)
         assertEquals("generate_morning_briefing", decoded[0].toolName)
         assertEquals("Focus Timer", decoded[1].label)
+    }
+
+    @Test
+    fun `wave 2 safe math evaluator handles arithmetic, percentages, unit conversions, and rejects div zero`() {
+        assertEquals("(12 + 8) * 3.5 = 70", SafeMathEvaluator.evaluate("(12 + 8) * 3.5").getOrThrow())
+        assertEquals("18% of 2450 = 441", SafeMathEvaluator.evaluate("18% of 2450").getOrThrow())
+        assertEquals("10 km = 6.2137 mi", SafeMathEvaluator.evaluate("10 km to miles").getOrThrow())
+        assertEquals("100 c = 212 f", SafeMathEvaluator.evaluate("100 c in f").getOrThrow())
+        assertTrue(SafeMathEvaluator.evaluate("15 / 0").isFailure)
+        assertTrue(SafeMathEvaluator.evaluate("2 +").isFailure)
+    }
+
+    @Test
+    fun `wave 2 public url validator blocks local and private SSRF targets`() {
+        assertTrue(PublicUrlValidator.validateHttpsUrl("https://open-meteo.com/en/docs").isSuccess)
+        assertTrue(PublicUrlValidator.validateHttpsUrl("http://open-meteo.com/").isFailure)
+        assertTrue(PublicUrlValidator.validateHttpsUrl("https://localhost/admin").isFailure)
+        assertTrue(PublicUrlValidator.validateHttpsUrl("https://127.0.0.1:8080/secret").isFailure)
+        assertTrue(PublicUrlValidator.validateHttpsUrl("https://192.168.1.10/router").isFailure)
+        assertTrue(PublicUrlValidator.validateHttpsUrl("https://169.254.169.254/latest/meta-data/").isFailure)
+        assertTrue(PublicUrlValidator.validateHttpsUrl("https://10.0.0.1/internal").isFailure)
+    }
+
+    @Test
+    fun `wave 2 html stripper and hinglish world queries work cleanly`() {
+        val tools = WebAndWorldTools()
+        val stripped = tools.stripHtml("<html><script>alert(1)</script><body><h1>Hello &amp; Welcome</h1></body></html>")
+        assertEquals("Hello & Welcome", stripped)
+
+        val weatherNorm = HindiHinglishNormalizer.normalize("Mumbai ka mausam kaisa hai")
+        assertEquals("Get the live weather forecast and air quality for Mumbai.", weatherNorm.normalizedText)
+
+        val dndOn = HindiHinglishNormalizer.normalize("dnd on karo")
+        assertEquals("Turn on Do Not Disturb mode.", dndOn.normalizedText)
+
+        val navMaps = HindiHinglishNormalizer.normalize("India Gate ka rasta dikhao")
+        assertEquals("Navigate in Maps to India Gate.", navMaps.normalizedText)
+
+        val webNorm = HindiHinglishNormalizer.normalize("Android 16 news search karo")
+        assertEquals("Search the web for Android 16 news.", webNorm.normalizedText)
     }
 }

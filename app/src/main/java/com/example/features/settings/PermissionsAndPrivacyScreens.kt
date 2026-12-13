@@ -28,10 +28,12 @@ import androidx.compose.material.icons.filled.Assistant
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -85,6 +87,7 @@ fun PermissionsManagerScreen(
     onOpenBatteryOptimizationSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationListenerSettings: () -> Unit,
+    onOpenDndPolicySettings: () -> Unit,
     onOpenWriteSettings: () -> Unit,
     onRequestScreenCapture: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -204,6 +207,18 @@ fun PermissionsManagerScreen(
                 },
             )
 
+            PermissionRowCard(
+                icon = Icons.Default.CameraAlt,
+                title = "Camera Vision (CAMERA)",
+                description = "Allows live CameraX capture and offline ML Kit OCR reading inside the Vision tab.",
+                granted = snapshot.cameraGranted,
+                actionLabel = if (snapshot.cameraGranted) "Manage" else "Grant Camera",
+                onAction = {
+                    if (snapshot.cameraGranted) onOpenAppSettings()
+                    else onRequestRuntimePermission(Manifest.permission.CAMERA)
+                },
+            )
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 PermissionRowCard(
                     icon = Icons.Default.Notifications,
@@ -274,6 +289,16 @@ fun PermissionsManagerScreen(
                 granted = snapshot.notificationListenerEnabled,
                 actionLabel = "Open Notification Access",
                 onAction = onOpenNotificationListenerSettings,
+            )
+
+            PermissionRowCard(
+                icon = Icons.Default.DoNotDisturbOn,
+                title = "Do Not Disturb Focus Policy",
+                description = "Allows MAXXENVOICE voice commands and Focus routines to toggle Android Do Not Disturb.",
+                granted = snapshot.dndPolicyGranted,
+                actionLabel = if (snapshot.dndPolicyGranted) "Manage DND Policy" else "Allow DND Control",
+                testTag = "dnd_policy_button",
+                onAction = onOpenDndPolicySettings,
             )
 
             PermissionRowCard(

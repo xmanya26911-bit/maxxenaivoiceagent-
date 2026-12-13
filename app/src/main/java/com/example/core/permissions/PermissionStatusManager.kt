@@ -1,6 +1,7 @@
 package com.example.core.permissions
 
 import android.Manifest
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
@@ -16,6 +17,7 @@ import com.example.services.MaxxenNotificationListenerService
 
 data class PermissionSnapshot(
     val recordAudioGranted: Boolean,
+    val cameraGranted: Boolean,
     val notificationsGranted: Boolean,
     val contactsGranted: Boolean,
     val callPhoneGranted: Boolean,
@@ -24,12 +26,14 @@ data class PermissionSnapshot(
     val batteryOptimizationIgnored: Boolean,
     val accessibilityEnabled: Boolean,
     val notificationListenerEnabled: Boolean,
+    val dndPolicyGranted: Boolean,
     val writeSettingsGranted: Boolean,
     val screenCaptureConsentReady: Boolean,
 ) {
     val allStates: List<Boolean>
         get() = listOf(
             recordAudioGranted,
+            cameraGranted,
             notificationsGranted,
             contactsGranted,
             callPhoneGranted,
@@ -38,6 +42,7 @@ data class PermissionSnapshot(
             batteryOptimizationIgnored,
             accessibilityEnabled,
             notificationListenerEnabled,
+            dndPolicyGranted,
             writeSettingsGranted,
             screenCaptureConsentReady,
         )
@@ -51,6 +56,7 @@ class PermissionStatusManager(private val context: Context) {
     fun snapshot(screenCaptureReady: Boolean = false): PermissionSnapshot {
         return PermissionSnapshot(
             recordAudioGranted = hasPermission(Manifest.permission.RECORD_AUDIO),
+            cameraGranted = hasPermission(Manifest.permission.CAMERA),
             notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 hasPermission(Manifest.permission.POST_NOTIFICATIONS)
             } else {
@@ -67,6 +73,7 @@ class PermissionStatusManager(private val context: Context) {
             batteryOptimizationIgnored = isBatteryOptimizationIgnored(),
             accessibilityEnabled = isAccessibilityServiceEnabled(),
             notificationListenerEnabled = isNotificationListenerEnabled(),
+            dndPolicyGranted = isNotificationPolicyAccessGranted(),
             writeSettingsGranted = Settings.System.canWrite(context),
             screenCaptureConsentReady = screenCaptureReady,
         )
@@ -75,6 +82,7 @@ class PermissionStatusManager(private val context: Context) {
     fun missingRuntimePermissions(): Array<String> {
         val required = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CAMERA,
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.CALL_PHONE,
         )
@@ -167,6 +175,15 @@ class PermissionStatusManager(private val context: Context) {
 
     fun openNotificationListenerSettingsIntent(): Intent =
         Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun isNotificationPolicyAccessGranted(): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        return runCatching { nm.isNotificationPolicyAccessGranted }.getOrDefault(false)
+    }
+
+    fun openNotificationPolicySettingsIntent(): Intent =
+        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun openWriteSettingsIntent(): Intent = Intent(

@@ -48,6 +48,9 @@ object HindiHinglishNormalizer {
         Regex("ईमेल|मेल") to "email",
         Regex("टास्क|काम") to "task",
         Regex("ब्रीफिंग") to "briefing",
+        Regex("मौसम") to "weather",
+        Regex("रास्ता|नेविगेट|दिशा") to "navigate",
+        Regex("खोजो|सर्च") to "search",
     )
 
     private val hinglishIndicators = setOf(
@@ -56,7 +59,8 @@ object HindiHinglishNormalizer {
         "kam", "ghatao", "lagao", "samay", "gaana", "rok", "roko", "aage", "peeche",
         "mera", "meri", "mujhe", "kya", "hua", "hai", "pe", "par", "ko", "aur",
         "jalao", "bujhao", "chala", "chalao", "wapas", "jao", "dekho",
-        "alarm", "timer", "subah", "kal", "aaj", "baje", "bata", "likho", "jodo",
+        "alarm", "timer", "subah", "kal", "aaj", "baje", "likho", "jodo",
+        "mausam", "weather", "rasta", "dhundo", "search",
     )
 
     private val directIntentPatterns: List<Pair<Regex, (MatchResult) -> String>> = listOf(
@@ -70,6 +74,12 @@ object HindiHinglishNormalizer {
         },
         Regex("""^(?:open|launch)\s+(.+?)\s+karo$""", RegexOption.IGNORE_CASE) to { m ->
             "Open ${cleanTarget(m.groupValues[1])}."
+        },
+        Regex("""^(?:dnd|do\s+not\s+disturb)\s+(?:on\s+karo|chalu\s+karo|lagao)$""", RegexOption.IGNORE_CASE) to {
+            "Turn on Do Not Disturb mode."
+        },
+        Regex("""^(?:dnd|do\s+not\s+disturb)\s+(?:off\s+karo|band\s+karo|hatao)$""", RegexOption.IGNORE_CASE) to {
+            "Turn off Do Not Disturb mode."
         },
         Regex("""^(.+?)\s+(?:on\s+karo|on\s+kardo|jalao|chalu\s+kar\s*do)$""", RegexOption.IGNORE_CASE) to { m ->
             val target = cleanTarget(m.groupValues[1])
@@ -158,6 +168,16 @@ object HindiHinglishNormalizer {
         },
         Regex("""^(.+?)\s+(?:routine|workflow)\s+(?:chalao|run\s*karo|start\s*karo)$""", RegexOption.IGNORE_CASE) to { m ->
             "Run routine ${cleanTarget(m.groupValues[1])}."
+        },
+        Regex("""^(?:(.+?)\s+(?:ka|ki|mein|me)\s+)?(?:mausam|weather)\s+(?:kaisa\s+hai|batao|check\s+karo|kya\s+hai).*$""", RegexOption.IGNORE_CASE) to { m ->
+            val city = cleanTarget(m.groupValues[1]).ifBlank { "current city" }
+            "Get the live weather forecast and air quality for $city."
+        },
+        Regex("""^(.+?)\s+(?:ka\s+rasta\s+dikhao|pe\s+navigate\s+karo|maps\s+(?:pe|par)\s+le\s+chalo)$""", RegexOption.IGNORE_CASE) to { m ->
+            "Navigate in Maps to ${cleanTarget(m.groupValues[1])}."
+        },
+        Regex("""^(.+?)\s+(?:ke\s+baare\s+mein\s+)?(?:search|dhundo|khojo)(?:\s+karo)?$""", RegexOption.IGNORE_CASE) to { m ->
+            "Search the web for ${cleanTarget(m.groupValues[1])}."
         },
     )
 

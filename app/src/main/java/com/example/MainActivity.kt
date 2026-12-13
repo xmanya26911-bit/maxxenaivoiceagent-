@@ -16,6 +16,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_START_LISTENING = "com.example.extra.START_LISTENING"
         const val EXTRA_RESUME_WAKE = "com.example.extra.RESUME_WAKE"
+        const val EXTRA_RUN_BRIEFING = "com.example.extra.RUN_BRIEFING"
     }
 
     private val viewModel: MaxxenViewModel by viewModels()
@@ -52,10 +53,18 @@ class MainActivity : ComponentActivity() {
             action == Intent.ACTION_VOICE_COMMAND ||
             intent.getBooleanExtra(EXTRA_START_LISTENING, false)
         val resumeWake = intent.getBooleanExtra(EXTRA_RESUME_WAKE, false)
-        if (startListening || resumeWake) {
+        val runBriefing = intent.getBooleanExtra(EXTRA_RUN_BRIEFING, false)
+        val sharedText = if (action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+        } else {
+            null
+        }
+        if (startListening || resumeWake || runBriefing || !sharedText.isNullOrBlank()) {
             viewModel.handleSystemAssistantIntent(
                 startListening = startListening,
                 resumeWake = resumeWake,
+                runBriefing = runBriefing,
+                sharedText = sharedText,
             )
         }
     }

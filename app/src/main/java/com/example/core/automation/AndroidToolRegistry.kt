@@ -1,6 +1,7 @@
 package com.example.core.automation
 
 import android.Manifest
+import android.app.NotificationManager
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
@@ -22,6 +23,8 @@ import com.example.core.database.MemoryRepository
 import com.example.core.database.RoutineEntity
 import com.example.core.permissions.PermissionStatusManager
 import com.example.core.security.SensitiveDataFilter
+import com.example.core.web.SafeMathEvaluator
+import com.example.core.web.WebAndWorldTools
 import com.example.core.workspace.GoogleWorkspaceClient
 import com.example.core.workspace.WorkspaceAuthManager
 import com.example.services.MaxxenAccessibilityService
@@ -43,6 +46,7 @@ class AndroidToolRegistry(
     private val routineScheduler: RoutineScheduler,
     private val workspaceAuthManager: WorkspaceAuthManager,
     private val workspaceClient: GoogleWorkspaceClient,
+    private val webTools: WebAndWorldTools = WebAndWorldTools(),
 ) {
     private var flashlightState: Boolean = false
 
@@ -353,6 +357,74 @@ class AndroidToolRegistry(
             description = "Generate a concise daily briefing combining time, battery, connectivity, Google Calendar events, unread Gmail highlights, and Google Tasks.",
             parametersSchemaJson = mapOf("type" to "object", "properties" to emptyMap<String, Any>()),
         ),
+        AiToolDefinition(
+            name = "web_search",
+            description = "Search the live web over HTTPS for current facts, news, documentation, or general answers with verifiable source URLs.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "query" to mapOf("type" to "string", "description" to "Search query"),
+                ),
+                "required" to listOf("query"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "read_webpage",
+            description = "Read clean text content from a public https:// webpage URL.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "url" to mapOf("type" to "string", "description" to "Public https:// URL"),
+                ),
+                "required" to listOf("url"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "get_weather_forecast",
+            description = "Fetch real-time weather conditions, temperature, rain forecast, and Air Quality Index (AQI) for any city.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "location" to mapOf("type" to "string", "description" to "City or place name (e.g., Mumbai, Tokyo, San Francisco)"),
+                ),
+                "required" to listOf("location"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "navigate_maps",
+            description = "Launch Android Maps search or turn-by-turn navigation to a place or destination.",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "destination" to mapOf("type" to "string", "description" to "Destination address or place query"),
+                    "start_navigation" to mapOf("type" to "boolean", "description" to "true for turn-by-turn navigation, false to search/view place"),
+                ),
+                "required" to listOf("destination"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "calculate_expression",
+            description = "Evaluate exact math expressions, percentages (e.g., '18% of 2450'), and unit conversions ('10 km to miles', '98 f to c').",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "expression" to mapOf("type" to "string", "description" to "Arithmetic expression or unit conversion"),
+                ),
+                "required" to listOf("expression"),
+            ),
+        ),
+        AiToolDefinition(
+            name = "set_dnd_mode",
+            description = "Turn Android Do Not Disturb (Focus mode) on or off ('all', 'priority', 'alarms', or 'none').",
+            parametersSchemaJson = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "enabled" to mapOf("type" to "boolean", "description" to "true to enable Do Not Disturb, false to restore normal notifications"),
+                    "mode" to mapOf("type" to "string", "description" to "Optional 'priority', 'alarms', or 'none' when enabled"),
+                ),
+                "required" to listOf("enabled"),
+            ),
+        ),
     )
 
     suspend fun evaluateAndExecute(
@@ -506,6 +578,18 @@ class AndroidToolRegistry(
             "list_google_tasks" -> execListGoogleTasks(args.optInt("max_results", 8))
             "add_google_task" -> execAddGoogleTask(args)
             "generate_morning_briefing" -> execMorningBriefing()
+            "web_search" -> execWebSearch(args.optString("query", ""))
+            "read_webpage" -> execReadWebpage(args.optString("url", ""))
+            "get_weather_forecast" -> execWeatherForecast(args.optString("location", ""))
+            "navigate_maps" -> execNavigateMaps(
+                destination = args.optString("destination", ""),
+                startNavigation = args.optBoolean("start_navigation", true),
+            )
+            "calculate_expression" -> execCalculateExpression(args.optString("expression", ""))
+            "set_dnd_mode" -> execSetDndMode(
+                enabled = args.optBoolean("enabled", true),
+                mode = args.optString("mode", "priority"),
+            )
             else -> ToolExecutionOutcome(
                 toolName = toolName,
                 safetyLevel = ActionSafetyLevel.LEVEL_1_SAFE,
@@ -1194,6 +1278,126 @@ class AndroidToolRegistry(
             parts.add("Google Workspace is disconnected; connect it in the Dashboard for Calendar, Gmail, and Tasks in your briefing.")
         }
         return ok("generate_morning_briefing", parts.joinToString(" "))
+    }
+
+    private suspend fun execWebSearch(query: String): ToolExecutionOutcome {
+        return webTools.searchWeb(query).fold(
+            onSuccess = { res ->
+                ToolExecutionOutcome(
+                    toolName = "web_search",
+                    safetyLevel = ActionSafetyLevel.LEVEL_1_SAFE,
+                    executed = true,
+                    resultMessage = res.summary,
+                    spokenResponseHint = res.summary,
+                    citations = res.citations,
+                )
+            },
+            onFailure = { fail("web_search", it.message ?: "Live web search failed.") },
+        )
+    }
+
+    private suspend fun execReadWebpage(url: String): ToolExecutionOutcome {
+        return webTools.readWebpage(url).fold(
+            onSuccess = { res ->
+                ToolExecutionOutcome(
+                    toolName = "read_webpage",
+                    safetyLevel = ActionSafetyLevel.LEVEL_1_SAFE,
+                    executed = true,
+                    resultMessage = res.summary,
+                    spokenResponseHint = res.summary,
+                    citations = res.citations,
+                )
+            },
+            onFailure = { fail("read_webpage", it.message ?: "Unable to read webpage.") },
+        )
+    }
+
+    private suspend fun execWeatherForecast(location: String): ToolExecutionOutcome {
+        return webTools.getWeatherForecast(location).fold(
+            onSuccess = { res ->
+                ToolExecutionOutcome(
+                    toolName = "get_weather_forecast",
+                    safetyLevel = ActionSafetyLevel.LEVEL_1_SAFE,
+                    executed = true,
+                    resultMessage = res.summary,
+                    spokenResponseHint = res.summary,
+                    citations = res.citations,
+                )
+            },
+            onFailure = { fail("get_weather_forecast", it.message ?: "Weather lookup failed.") },
+        )
+    }
+
+    private fun execNavigateMaps(destination: String, startNavigation: Boolean): ToolExecutionOutcome {
+        val dest = destination.trim()
+        if (dest.isBlank()) return fail("navigate_maps", "Destination cannot be empty.")
+        val encoded = URLEncoder.encode(dest, "UTF-8")
+        val primaryUri = if (startNavigation) {
+            Uri.parse("google.navigation:q=$encoded")
+        } else {
+            Uri.parse("geo:0,0?q=$encoded")
+        }
+        val primaryIntent = Intent(Intent.ACTION_VIEW, primaryUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            context.startActivity(primaryIntent)
+            ok("navigate_maps", "Launching Maps navigation to $dest.")
+        }.getOrElse {
+            val geoFallback = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching {
+                context.startActivity(geoFallback)
+                ok("navigate_maps", "Opened Maps location for $dest.")
+            }.getOrElse {
+                val webFallback = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://www.google.com/maps/search/?api=1&query=$encoded"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching {
+                    context.startActivity(webFallback)
+                    ok("navigate_maps", "Opened web maps for $dest.")
+                }.getOrElse { err ->
+                    fail("navigate_maps", "No Maps or browser app available: ${err.message}")
+                }
+            }
+        }
+    }
+
+    private fun execCalculateExpression(expression: String): ToolExecutionOutcome {
+        return SafeMathEvaluator.evaluate(expression).fold(
+            onSuccess = { ok("calculate_expression", it) },
+            onFailure = { fail("calculate_expression", it.message ?: "Invalid math expression.") },
+        )
+    }
+
+    private fun execSetDndMode(enabled: Boolean, mode: String): ToolExecutionOutcome {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return fail("set_dnd_mode", "NotificationManager is unavailable.")
+        if (!nm.isNotificationPolicyAccessGranted) {
+            runCatching { context.startActivity(permissionManager.openNotificationPolicySettingsIntent()) }
+            return fail(
+                "set_dnd_mode",
+                "Do Not Disturb access permission is required. Opened Android Notification Policy settings so you can enable MAXXENVOICE.",
+            )
+        }
+        val filter = if (!enabled) {
+            NotificationManager.INTERRUPTION_FILTER_ALL
+        } else {
+            when (mode.trim().lowercase()) {
+                "none", "silent", "total" -> NotificationManager.INTERRUPTION_FILTER_NONE
+                "alarms" -> NotificationManager.INTERRUPTION_FILTER_ALARMS
+                else -> NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            }
+        }
+        return runCatching {
+            nm.setInterruptionFilter(filter)
+            if (enabled) {
+                ok("set_dnd_mode", "Do Not Disturb is now ON ($mode mode).")
+            } else {
+                ok("set_dnd_mode", "Do Not Disturb turned OFF. Normal notifications restored.")
+            }
+        }.getOrElse { err ->
+            fail("set_dnd_mode", "Unable to update Do Not Disturb: ${err.message}")
+        }
     }
 
     private fun ok(

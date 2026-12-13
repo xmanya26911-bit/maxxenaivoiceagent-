@@ -46,9 +46,11 @@ import com.example.core.voice.MaxxenTtsManager
 import com.example.core.voice.TtsVoiceOption
 import com.example.core.wakeword.WakePhrase
 import com.example.core.wakeword.WakeWordEngine
+import com.example.core.web.WebCitation
 import com.example.core.workspace.GoogleWorkspaceClient
 import com.example.core.workspace.WorkspaceAuthManager
 import com.example.core.workspace.WorkspaceConnectionState
+import com.example.features.interpreter.InterpreterTurnUi
 import com.example.services.ScreenCaptureService
 import com.example.services.VoiceForegroundService
 import kotlinx.coroutines.CompletableDeferred
@@ -247,6 +249,24 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _pendingAssistListenLaunch = MutableStateFlow(false)
     val pendingAssistListenLaunch: StateFlow<Boolean> = _pendingAssistListenLaunch.asStateFlow()
+
+    private val _pendingBriefingLaunch = MutableStateFlow(false)
+    val pendingBriefingLaunch: StateFlow<Boolean> = _pendingBriefingLaunch.asStateFlow()
+
+    private val _pendingSharedText = MutableStateFlow<String?>(null)
+    val pendingSharedText: StateFlow<String?> = _pendingSharedText.asStateFlow()
+
+    private val _activeCitations = MutableStateFlow<List<WebCitation>>(emptyList())
+    val activeCitations: StateFlow<List<WebCitation>> = _activeCitations.asStateFlow()
+
+    private val _interpreterTurns = MutableStateFlow<List<InterpreterTurnUi>>(emptyList())
+    val interpreterTurns: StateFlow<List<InterpreterTurnUi>> = _interpreterTurns.asStateFlow()
+
+    private val _isInterpreterBusy = MutableStateFlow(false)
+    val isInterpreterBusy: StateFlow<Boolean> = _isInterpreterBusy.asStateFlow()
+
+    @Volatile
+    private var cancelLoopRequested: Boolean = false
 
     val isWakeServiceActive: StateFlow<Boolean> = VoiceForegroundService.serviceActive
     val wakeStatusDetail: StateFlow<String> = wakeWordEngine.statusDetail
@@ -548,17 +568,43 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun handleSystemAssistantIntent(startListening: Boolean, resumeWake: Boolean) {
+    fun handleSystemAssistantIntent(
+        startListening: Boolean,
+        resumeWake: Boolean,
+        runBriefing: Boolean = false,
+        sharedText: String? = null,
+    ) {
         if (resumeWake && permissionManager.hasPermission(android.Manifest.permission.RECORD_AUDIO)) {
             toggleWakeWordService(true)
         }
         if (startListening) {
             _pendingAssistListenLaunch.value = true
         }
+        if (runBriefing) {
+            _pendingBriefingLaunch.value = true
+        }
+        if (!sharedText.isNullOrBlank()) {
+            _pendingSharedText.value = sharedText
+        }
     }
 
     fun consumePendingAssistLaunch() {
         _pendingAssistListenLaunch.value = false
+    }
+
+    fun consumePendingBriefingLaunch() {
+        _pendingBriefingLaunch.value = false
+    }
+
+    fun consumePendingSharedText() {
+        _pendingSharedText.value = null
+    }
+
+    fun toggleContinuousVoiceLoop(enabled: Boolean) {
+        if (!enabled) cancelLoopRequested = true else cancelLoopRequested = false
+        viewModelScope.launch {
+            settingsStore.setContinuousVoiceLoop(enabled)
+        }
     }
 
     fun connectGoogleWorkspace(activity: Activity?, launchConsent: (IntentSenderRequest) -> Unit) {
@@ -674,9 +720,18 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         voiceName: String,
         languageMode: SttLanguageMode,
         personalityTone: PersonalityTone,
+        continuousVoiceLoop: Boolean = settings.value.continuousVoiceLoop,
     ) {
+        if (!continuousVoiceLoop) cancelLoopRequested = true
         viewModelScope.launch {
-            settingsStore.updateVoiceSettings(speechRate, pitch, voiceName, languageMode, personalityTone)
+            settingsStore.updateVoiceSettings(
+                speechRate = speechRate,
+                pitch = pitch,
+                voiceName = voiceName,
+                languageMode = languageMode,
+                personalityTone = personalityTone,
+                continuousVoiceLoop = continuousVoiceLoop,
+            )
         }
     }
 
@@ -687,9 +742,11 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
     fun startOrInterruptVoiceInput() {
         // Interruptible speech (barge-in)
         if (ttsManager.isSpeaking.value) {
+            cancelLoopRequested = true
             ttsManager.stop()
         }
         if (sttManager.isListening.value) {
+            cancelLoopRequested = true
             sttManager.stopListening()
             _assistantStatus.value = AssistantStatus.STANDBY
             wakeWordEngine.pausedForActiveCommand = false
@@ -702,6 +759,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        cancelLoopRequested = false
         wakeWordEngine.pausedForActiveCommand = true
         _lastError.value = null
         _liveTranscript.value = ""
@@ -720,6 +778,32 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
                 onError = { errMsg ->
                     _lastError.value = errMsg
                     _assistantStatus.value = AssistantStatus.ERROR
+                    wakeWordEngine.pausedForActiveCommand = false
+                },
+            )
+        }
+    }
+
+    private fun startFollowUpListeningInternal() {
+        if (cancelLoopRequested || !settings.value.continuousVoiceLoop) return
+        if (!permissionManager.hasPermission(android.Manifest.permission.RECORD_AUDIO)) return
+        if (sttManager.isListening.value || ttsManager.isSpeaking.value) return
+
+        wakeWordEngine.pausedForActiveCommand = true
+        _assistantStatus.value = AssistantStatus.LISTENING
+        viewModelScope.launch {
+            MaxxenAudioFeedback.playActivationChime()
+            sttManager.startListening(
+                languageMode = settings.value.sttLanguageMode,
+                timeoutSeconds = settings.value.wakeTimeoutSeconds,
+                preferOffline = false,
+                onResult = { spoken ->
+                    _liveTranscript.value = spoken
+                    handleSpokenOrTextResult(spoken, speakReply = true)
+                },
+                onError = {
+                    // On follow-up silence or timeout, exit continuous loop silently back to standby
+                    _assistantStatus.value = AssistantStatus.STANDBY
                     wakeWordEngine.pausedForActiveCommand = false
                 },
             )
@@ -779,10 +863,21 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         val clean = rawInput.trim()
         if (clean.isEmpty()) return
 
+        if (isExitVoiceCommand(clean)) {
+            cancelLoopRequested = true
+            _liveTranscript.value = clean
+            val bye = "Hands-free loop paused."
+            _streamingReply.value = bye
+            finishWithResponse(bye, speakReply = speakReply, allowContinuousFollowUp = false)
+            return
+        }
+
         activeCommandJob?.cancel()
         activeCommandJob = viewModelScope.launch {
+            cancelLoopRequested = false
             _lastError.value = null
             _streamingReply.value = ""
+            _activeCitations.value = emptyList()
             _liveTranscript.value = clean
 
             val sessionId = _activeSessionId.value.ifBlank {
@@ -804,7 +899,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 _streamingReply.value = restrictedReason
                 MaxxenAudioFeedback.playErrorChime()
-                finishWithResponse(restrictedReason, speakReply)
+                finishWithResponse(restrictedReason, speakReply, allowContinuousFollowUp = false)
                 return@launch
             }
 
@@ -877,6 +972,78 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun submitVisionQuery(base64Jpeg: String, ocrText: String, question: String) {
+        val cleanQuestion = question.trim().ifBlank { "Describe what is in this photo and summarize extracted text." }
+        activeCommandJob?.cancel()
+        activeCommandJob = viewModelScope.launch {
+            cancelLoopRequested = false
+            _lastError.value = null
+            _streamingReply.value = ""
+            _activeCitations.value = emptyList()
+            _liveTranscript.value = "[Vision] $cleanQuestion"
+
+            val sessionId = _activeSessionId.value.ifBlank {
+                memoryRepository.getOrCreateActiveSession().id.also { _activeSessionId.value = it }
+            }
+            val currentSettings = settings.value
+
+            memoryRepository.saveMessage(
+                sessionId = sessionId,
+                role = "user",
+                rawText = "[Vision Query] $cleanQuestion",
+                normalizedText = cleanQuestion,
+                detectedLanguage = "en",
+                persistHistory = currentSettings.saveConversationHistory,
+            )
+
+            _assistantStatus.value = AssistantStatus.PROCESSING
+            val memoryFacts = memoryRepository.getAllMemoryFacts()
+            val systemPrompt = buildSystemPrompt(currentSettings, memoryFacts)
+            val combinedUserPrompt = buildString {
+                appendLine(cleanQuestion)
+                if (ocrText.isNotBlank()) {
+                    appendLine("\nOn-device ML Kit OCR extracted text:")
+                    appendLine(ocrText)
+                } else if (!currentSettings.visionEnabled) {
+                    appendLine("\nNote: Vision image encoding is disabled in AI Config and no OCR text was detected in the frame.")
+                }
+            }.trim()
+
+            val aiMessages = mutableListOf(
+                AiMessage(role = "system", content = systemPrompt),
+                AiMessage(
+                    role = "user",
+                    content = combinedUserPrompt,
+                    imageBase64Jpeg = if (currentSettings.visionEnabled) base64Jpeg else null,
+                ),
+            )
+            runAiTurn(
+                sessionId = sessionId,
+                messages = aiMessages,
+                tools = toolRegistry.getToolDefinitions(),
+                currentSettings = currentSettings,
+                speakReply = true,
+                depth = 0,
+            )
+        }
+    }
+
+    fun readOcrTextAloud(ocrText: String) {
+        val clean = ocrText.trim()
+        if (clean.isEmpty()) return
+        _liveTranscript.value = "[Offline OCR Scan]"
+        _streamingReply.value = clean
+        finishWithResponse(clean, speakReply = true, allowContinuousFollowUp = false)
+    }
+
+    private fun isExitVoiceCommand(text: String): Boolean {
+        val lower = text.trim().lowercase()
+        return lower in setOf(
+            "stop", "stop listening", "exit", "cancel", "goodbye", "bye",
+            "band karo", "bas karo", "chup", "ruk jao",
+        )
+    }
+
     private suspend fun runAiTurn(
         sessionId: String,
         messages: MutableList<AiMessage>,
@@ -884,8 +1051,10 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         currentSettings: MaxxenSettings,
         speakReply: Boolean,
         depth: Int,
+        collectedCitations: MutableList<WebCitation> = mutableListOf(),
     ) {
         if (depth > 3) {
+            _activeCitations.value = collectedCitations.distinctBy { it.url }
             finishWithResponse("Completed automation steps.", speakReply)
             return
         }
@@ -942,6 +1111,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
                     currentSettings = currentSettings.copy(toolsEnabled = false),
                     speakReply = speakReply,
                     depth = depth + 1,
+                    collectedCitations = collectedCitations,
                 )
                 return
             }
@@ -957,6 +1127,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         if (done.toolCalls.isEmpty()) {
             val reply = done.fullText.ifBlank { "Done." }
             _streamingReply.value = reply
+            _activeCitations.value = collectedCitations.distinctBy { it.url }
             memoryRepository.saveMessage(
                 sessionId = sessionId,
                 role = "assistant",
@@ -988,10 +1159,15 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
                 screenCaptureProvider = { captureScreenSingleFrame() },
             )
 
+            if (outcome.citations.isNotEmpty()) {
+                collectedCitations.addAll(outcome.citations)
+                _activeCitations.value = collectedCitations.distinctBy { it.url }
+            }
+
             if (outcome.requiresConfirmation && outcome.pendingRequest != null) {
                 _pendingConfirmation.value = outcome.pendingRequest
                 _streamingReply.value = outcome.resultMessage
-                finishWithResponse(outcome.spokenResponseHint, speakReply = true)
+                finishWithResponse(outcome.spokenResponseHint, speakReply = true, allowContinuousFollowUp = false)
                 return
             }
 
@@ -1032,6 +1208,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
             currentSettings = currentSettings,
             speakReply = speakReply,
             depth = depth + 1,
+            collectedCitations = collectedCitations,
         )
     }
 
@@ -1148,7 +1325,11 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun finishWithResponse(text: String, speakReply: Boolean) {
+    private fun finishWithResponse(
+        text: String,
+        speakReply: Boolean,
+        allowContinuousFollowUp: Boolean = true,
+    ) {
         if (speakReply) {
             _assistantStatus.value = AssistantStatus.SPEAKING
             ttsManager.speak(text) {
@@ -1156,6 +1337,16 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
                     _assistantStatus.value = AssistantStatus.STANDBY
                 }
                 wakeWordEngine.pausedForActiveCommand = false
+                if (allowContinuousFollowUp &&
+                    settings.value.continuousVoiceLoop &&
+                    !cancelLoopRequested &&
+                    _pendingConfirmation.value == null
+                ) {
+                    viewModelScope.launch {
+                        delay(350L)
+                        startFollowUpListeningInternal()
+                    }
+                }
             }
         } else {
             _assistantStatus.value = AssistantStatus.STANDBY
@@ -1164,9 +1355,113 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopSpeaking() {
+        cancelLoopRequested = true
         ttsManager.stop()
         _assistantStatus.value = AssistantStatus.STANDBY
         wakeWordEngine.pausedForActiveCommand = false
+    }
+
+    fun setInterpreterTargetLanguage(language: String) {
+        viewModelScope.launch {
+            settingsStore.setInterpreterTargetLanguage(language)
+        }
+    }
+
+    fun startInterpreterListening() {
+        if (ttsManager.isSpeaking.value) ttsManager.stop()
+        if (sttManager.isListening.value) {
+            sttManager.stopListening()
+            return
+        }
+        if (!permissionManager.hasPermission(android.Manifest.permission.RECORD_AUDIO)) {
+            _lastError.value = "Microphone permission is required for Live Interpreter."
+            return
+        }
+        _lastError.value = null
+        wakeWordEngine.pausedForActiveCommand = true
+        sttManager.startListening(
+            languageMode = settings.value.sttLanguageMode,
+            timeoutSeconds = settings.value.wakeTimeoutSeconds,
+            preferOffline = false,
+            onResult = { spoken ->
+                wakeWordEngine.pausedForActiveCommand = false
+                translateInterpreterText(spoken, speakTranslation = true)
+            },
+            onError = { errMsg ->
+                wakeWordEngine.pausedForActiveCommand = false
+                _lastError.value = errMsg
+            },
+        )
+    }
+
+    fun translateInterpreterText(sourceText: String, speakTranslation: Boolean = true) {
+        val clean = sourceText.trim()
+        if (clean.isEmpty() || _isInterpreterBusy.value) return
+        val currentSettings = settings.value
+        val targetLang = currentSettings.interpreterTargetLanguage.ifBlank { "Hindi" }
+
+        viewModelScope.launch {
+            _isInterpreterBusy.value = true
+            _lastError.value = null
+            val translatorSystem = buildString {
+                appendLine("You are a real-time speech interpreter.")
+                appendLine("Translate the user's utterance naturally and accurately into $targetLang.")
+                appendLine("If the utterance is already predominantly in $targetLang, translate it into natural English instead.")
+                appendLine("Output ONLY the translated text without quotes, explanations, or extra commentary.")
+            }
+            val msgs = listOf(
+                AiMessage(role = "system", content = translatorSystem),
+                AiMessage(role = "user", content = clean),
+            )
+            var resultText = ""
+            var failReason: String? = null
+            aiClient.streamChatCompletion(
+                baseUrl = currentSettings.baseUrl,
+                modelId = currentSettings.modelId,
+                messages = msgs,
+                tools = emptyList(),
+                useStreaming = false,
+                useTools = false,
+                allowVision = false,
+                allowAudio = false,
+                temperature = 0.2,
+                maxTokens = 512,
+                timeoutSeconds = currentSettings.requestTimeoutSeconds,
+            ).collect { ev ->
+                when (ev) {
+                    is AiStreamEvent.Completed -> resultText = ev.fullText.trim()
+                    is AiStreamEvent.Failed -> failReason = ev.error.userMessage
+                    else -> Unit
+                }
+            }
+            _isInterpreterBusy.value = false
+            if (failReason != null) {
+                _lastError.value = failReason
+                return@launch
+            }
+            if (resultText.isNotBlank()) {
+                val turn = InterpreterTurnUi(
+                    id = UUID.randomUUID().toString(),
+                    sourceText = clean,
+                    translatedText = resultText,
+                    targetLanguage = targetLang,
+                )
+                _interpreterTurns.value = listOf(turn) + _interpreterTurns.value
+                if (speakTranslation) {
+                    ttsManager.speak(resultText)
+                }
+            }
+        }
+    }
+
+    fun replayInterpreterTurn(text: String) {
+        if (text.isNotBlank()) {
+            ttsManager.speak(text)
+        }
+    }
+
+    fun clearInterpreterTurns() {
+        _interpreterTurns.value = emptyList()
     }
 
     fun startNewSession() {
@@ -1176,6 +1471,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
             settingsStore.setActiveSessionId(created.id)
             _streamingReply.value = ""
             _liveTranscript.value = ""
+            _activeCitations.value = emptyList()
         }
     }
 
@@ -1204,6 +1500,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
             val fresh = memoryRepository.getOrCreateActiveSession()
             _activeSessionId.value = fresh.id
             _streamingReply.value = ""
+            _activeCitations.value = emptyList()
         }
     }
 
@@ -1220,6 +1517,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
             val fresh = memoryRepository.getOrCreateActiveSession()
             _activeSessionId.value = fresh.id
             _streamingReply.value = ""
+            _activeCitations.value = emptyList()
             _connectionDiagnostic.value = null
         }
     }
@@ -1240,7 +1538,8 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         if (settings.customSystemPrompt.isNotBlank()) {
             appendLine(settings.customSystemPrompt)
         }
-        appendLine("You control an Android phone through validated tools. When the user asks for an app, device setting, battery, time, flashlight, volume, media playback, notifications, screen context, calls, messages, alarms, timers, multi-step routines, Google Calendar, Gmail, Google Tasks, or a morning briefing, invoke the appropriate tool rather than guessing.")
+        appendLine("You control an Android phone through validated tools. Use the right tool rather than guessing for: apps, device settings, battery, time, flashlight, volume, media playback, notifications, screen context, calls, messages, alarms, timers, multi-step routines, Google Calendar, Gmail, Google Tasks, Morning Briefing, live web_search, read_webpage, get_weather_forecast, navigate_maps, calculate_expression, and set_dnd_mode.")
+        appendLine("When answering from web_search or read_webpage, summarize facts concisely; source links are shown automatically in the UI.")
         appendLine("Never claim you executed an action unless a tool actually returned success.")
         appendLine("Never ask for or store passwords, OTPs, PINs, or financial details.")
         val ws = workspaceState.value

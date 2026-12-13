@@ -35,15 +35,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -76,6 +79,7 @@ import androidx.compose.ui.unit.min
 import com.example.R
 import com.example.core.automation.PendingConfirmationRequest
 import com.example.core.settings.MaxxenSettings
+import com.example.core.web.WebCitation
 import com.example.features.common.HudCard
 import com.example.features.common.HudStatusChip
 import com.example.features.common.Level2ConfirmationCard
@@ -105,13 +109,18 @@ fun HudScreen(
     liveTimers: List<LiveTimerUi>,
     liveTranscript: String,
     streamingReply: String,
+    citations: List<WebCitation>,
     lastError: String?,
     pendingConfirmation: PendingConfirmationRequest?,
     onMicOrbClick: () -> Unit,
     onStopSpeaking: () -> Unit,
     onSubmitText: (String) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
+    onToggleContinuousLoop: (Boolean) -> Unit,
     onScreenUnderstand: () -> Unit,
+    onOpenVision: () -> Unit,
+    onOpenInterpreter: () -> Unit,
+    onOpenCitation: (WebCitation) -> Unit,
     onConfirmAction: (Boolean) -> Unit,
     onDismissError: () -> Unit,
     onRunMorningBriefing: () -> Unit,
@@ -139,6 +148,7 @@ fun HudScreen(
                 hasApiKey = hasApiKey,
                 isMicLive = isMicLive,
                 isWakeActive = isWakeActive,
+                isLoopActive = settings.continuousVoiceLoop,
                 isDefaultAssistant = isDefaultAssistant,
                 hasUpdateReady = hasUpdateReady,
                 workspaceConnected = workspaceConnected,
@@ -146,6 +156,7 @@ fun HudScreen(
                 modelId = settings.modelId,
                 compact = isCompactPhone,
                 onToggleWakeWord = { onToggleWakeWord(!isWakeActive) },
+                onToggleContinuousLoop = { onToggleContinuousLoop(!settings.continuousVoiceLoop) },
                 onOpenDashboard = onOpenDashboard,
             )
 
@@ -189,12 +200,14 @@ fun HudScreen(
                             workspaceConnected = workspaceConnected,
                             liveTranscript = liveTranscript,
                             streamingReply = streamingReply,
+                            citations = citations,
                             lastError = lastError,
                             pendingConfirmation = pendingConfirmation,
                             onConfirmAction = onConfirmAction,
                             onDismissError = onDismissError,
                             onRunMorningBriefing = onRunMorningBriefing,
                             onOpenRoutines = onOpenRoutines,
+                            onOpenCitation = onOpenCitation,
                             onQuickCommand = onSubmitText,
                         )
                     }
@@ -227,12 +240,14 @@ fun HudScreen(
                         workspaceConnected = workspaceConnected,
                         liveTranscript = liveTranscript,
                         streamingReply = streamingReply,
+                        citations = citations,
                         lastError = lastError,
                         pendingConfirmation = pendingConfirmation,
                         onConfirmAction = onConfirmAction,
                         onDismissError = onDismissError,
                         onRunMorningBriefing = onRunMorningBriefing,
                         onOpenRoutines = onOpenRoutines,
+                        onOpenCitation = onOpenCitation,
                         onQuickCommand = onSubmitText,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
@@ -255,6 +270,8 @@ fun HudScreen(
                     if (status == AssistantStatus.SPEAKING) onStopSpeaking() else onMicOrbClick()
                 },
                 onScreenUnderstand = onScreenUnderstand,
+                onOpenVision = onOpenVision,
+                onOpenInterpreter = onOpenInterpreter,
                 onOpenSettings = onOpenSettings,
             )
         }
@@ -266,6 +283,7 @@ private fun HudMainHeader(
     hasApiKey: Boolean,
     isMicLive: Boolean,
     isWakeActive: Boolean,
+    isLoopActive: Boolean,
     isDefaultAssistant: Boolean,
     hasUpdateReady: Boolean,
     workspaceConnected: Boolean,
@@ -273,6 +291,7 @@ private fun HudMainHeader(
     modelId: String,
     compact: Boolean,
     onToggleWakeWord: () -> Unit,
+    onToggleContinuousLoop: () -> Unit,
     onOpenDashboard: () -> Unit,
 ) {
     val grayscaleFilter = remember {
@@ -386,7 +405,7 @@ private fun HudMainHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             HudStatusChip(
-                label = if (hasApiKey) "API KEYSTORED" else if (!baseUrl.contains("bluesminds.com", true)) "CUSTOM URL" else "API KEY REQUIRED",
+                label = if (hasApiKey) "API KEY STORED" else if (!baseUrl.contains("bluesminds.com", true)) "CUSTOM URL" else "API KEY REQUIRED",
                 accent = if (hasApiKey) PureWhite else SilverAccent,
                 pulsingDot = hasApiKey,
                 inverted = hasApiKey,
@@ -416,6 +435,14 @@ private fun HudMainHeader(
                 )
             }
             HudStatusChip(
+                label = if (isLoopActive) "LOOP ON" else "LOOP OFF",
+                accent = if (isLoopActive) PureWhite else TextMuted,
+                inverted = isLoopActive,
+                modifier = Modifier
+                    .clickable(onClick = onToggleContinuousLoop)
+                    .testTag("hud_loop_chip"),
+            )
+            HudStatusChip(
                 label = "WAKE: MAXXEN / HELLO AI",
                 accent = if (isWakeActive) PureWhite else TextMuted,
             )
@@ -429,12 +456,14 @@ private fun HudTelemetryReadout(
     workspaceConnected: Boolean,
     liveTranscript: String,
     streamingReply: String,
+    citations: List<WebCitation>,
     lastError: String?,
     pendingConfirmation: PendingConfirmationRequest?,
     onConfirmAction: (Boolean) -> Unit,
     onDismissError: () -> Unit,
     onRunMorningBriefing: () -> Unit,
     onOpenRoutines: () -> Unit,
+    onOpenCitation: (WebCitation) -> Unit,
     onQuickCommand: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -516,6 +545,38 @@ private fun HudTelemetryReadout(
             }
         }
 
+        if (citations.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                citations.forEach { cite ->
+                    AssistChip(
+                        onClick = { onOpenCitation(cite) },
+                        leadingIcon = {
+                            Icon(Icons.Default.OpenInNew, contentDescription = null, tint = PureWhite, modifier = Modifier.size(14.dp))
+                        },
+                        label = {
+                            Text(
+                                text = cite.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MidnightCard,
+                            labelColor = PureWhite,
+                        ),
+                        border = BorderStroke(1.dp, HudBorderBright),
+                        modifier = Modifier.testTag("hud_citation_chip"),
+                    )
+                }
+            }
+        }
+
         if (liveTimers.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -579,9 +640,10 @@ private fun HudTelemetryReadout(
                     add("Calendar" to "Show my upcoming Google Calendar events")
                     add("Unread Mail" to "Read my recent unread Gmail emails")
                 }
+                add("Weather" to "What is the current weather in New Delhi?")
+                add("Web Search" to "Search the web for today's top technology headlines")
                 add("Battery status" to "What is my battery percentage?")
                 add("Flashlight on" to "Turn on the flashlight")
-                add("Open YouTube" to "Open YouTube")
             }
             dynamicChips.forEach { (label, prompt) ->
                 AssistChip(
@@ -607,6 +669,8 @@ private fun HudBottomDock(
     onSendText: () -> Unit,
     onMicClick: () -> Unit,
     onScreenUnderstand: () -> Unit,
+    onOpenVision: () -> Unit,
+    onOpenInterpreter: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     Surface(
@@ -675,6 +739,19 @@ private fun HudBottomDock(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
+                    onClick = onOpenVision,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("hud_vision_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = "Open Camera Vision & OCR",
+                        tint = PureWhite,
+                    )
+                }
+
+                IconButton(
                     onClick = onScreenUnderstand,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -711,6 +788,19 @@ private fun HudBottomDock(
                             else -> "Activate microphone"
                         },
                         modifier = Modifier.size(26.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenInterpreter,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("hud_interpreter_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Translate,
+                        contentDescription = "Open Live Voice Interpreter",
+                        tint = PureWhite,
                     )
                 }
 

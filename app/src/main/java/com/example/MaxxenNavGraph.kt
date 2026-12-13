@@ -2,8 +2,13 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.app.StatusBarManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.graphics.drawable.Icon
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +30,7 @@ import com.example.features.assistant.MaxxenViewModel
 import com.example.features.dashboard.DashboardScreen
 import com.example.features.history.AutomationHistoryScreen
 import com.example.features.history.ConversationHistoryScreen
+import com.example.features.interpreter.InterpreterScreen
 import com.example.features.routines.RoutinesScreen
 import com.example.features.settings.AiConfigScreen
 import com.example.features.settings.FirstLaunchSetupScreen
@@ -32,12 +38,16 @@ import com.example.features.settings.PermissionsManagerScreen
 import com.example.features.settings.PrivacySettingsScreen
 import com.example.features.settings.VoiceConfigScreen
 import com.example.features.settings.WakeWordSettingsScreen
+import com.example.features.vision.VisionScreen
+import com.example.services.MaxxenQuickSettingsTileService
 import com.example.ui.theme.PureBlack
 
 object MaxxenRoutes {
     const val SETUP = "setup"
     const val HUD = "hud"
     const val DASHBOARD = "dashboard"
+    const val VISION = "vision"
+    const val INTERPRETER = "interpreter"
     const val ROUTINES = "routines"
     const val CONVERSATION_HISTORY = "conversation_history"
     const val PERMISSIONS = "permissions"
@@ -83,6 +93,11 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
     val routines by viewModel.routines.collectAsStateWithLifecycle()
     val liveTimers by viewModel.liveTimers.collectAsStateWithLifecycle()
     val workspaceState by viewModel.workspaceState.collectAsStateWithLifecycle()
+    val activeCitations by viewModel.activeCitations.collectAsStateWithLifecycle()
+    val interpreterTurns by viewModel.interpreterTurns.collectAsStateWithLifecycle()
+    val isInterpreterBusy by viewModel.isInterpreterBusy.collectAsStateWithLifecycle()
+    val pendingBriefingLaunch by viewModel.pendingBriefingLaunch.collectAsStateWithLifecycle()
+    val pendingSharedText by viewModel.pendingSharedText.collectAsStateWithLifecycle()
 
     val runtimePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -164,6 +179,28 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
         }
     }
 
+    LaunchedEffect(isInitialLoadReady, pendingBriefingLaunch) {
+        if (isInitialLoadReady && pendingBriefingLaunch) {
+            viewModel.consumePendingBriefingLaunch()
+            navController.navigate(MaxxenRoutes.HUD) { launchSingleTop = true }
+            viewModel.triggerMorningBriefing(speakReply = true)
+        }
+    }
+
+    LaunchedEffect(isInitialLoadReady, pendingSharedText) {
+        val shared = pendingSharedText
+        if (isInitialLoadReady && !shared.isNullOrBlank()) {
+            viewModel.consumePendingSharedText()
+            navController.navigate(MaxxenRoutes.HUD) { launchSingleTop = true }
+            val prompt = if (shared.startsWith("https://")) {
+                "Read and summarize this shared webpage URL concisely: $shared"
+            } else {
+                "Summarize or act on this shared text concisely: $shared"
+            }
+            viewModel.submitUserCommand(prompt, speakReply = true)
+        }
+    }
+
     if (!isInitialLoadReady) {
         Box(modifier = Modifier.fillMaxSize().background(PureBlack))
         return
@@ -218,6 +255,7 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 liveTimers = liveTimers,
                 liveTranscript = liveTranscript,
                 streamingReply = streamingReply,
+                citations = activeCitations,
                 lastError = lastError,
                 pendingConfirmation = pendingConfirmation,
                 onMicOrbClick = {
@@ -242,7 +280,24 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                         viewModel.toggleWakeWordService(enable)
                     }
                 },
+                onToggleContinuousLoop = { enable -> viewModel.toggleContinuousVoiceLoop(enable) },
                 onScreenUnderstand = { viewModel.requestScreenUnderstandingNow() },
+                onOpenVision = {
+                    navController.navigate(MaxxenRoutes.VISION) { launchSingleTop = true }
+                },
+                onOpenInterpreter = {
+                    navController.navigate(MaxxenRoutes.INTERPRETER) { launchSingleTop = true }
+                },
+                onOpenCitation = { cite ->
+                    if (cite.url.startsWith("https://")) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(cite.url))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }
+                },
                 onConfirmAction = { approved -> viewModel.resolvePendingConfirmation(approved) },
                 onDismissError = { viewModel.dismissError() },
                 onRunMorningBriefing = { viewModel.triggerMorningBriefing(speakReply = false) },
@@ -261,6 +316,21 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
         }
 
         composable(MaxxenRoutes.DASHBOARD) {
+            val pinTileAction: (() -> Unit)? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                {
+                    runCatching {
+                        val sbm = context.getSystemService(StatusBarManager::class.java)
+                        sbm?.requestAddTileService(
+                            ComponentName(context, MaxxenQuickSettingsTileService::class.java),
+                            context.getString(R.string.qs_tile_label),
+                            Icon.createWithResource(context, R.drawable.ic_qs_maxxen),
+                            context.mainExecutor,
+                        ) {}
+                    }
+                }
+            } else {
+                null
+            }
             DashboardScreen(
                 settings = settings,
                 hasApiKey = hasApiKey,
@@ -307,6 +377,13 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 onNavigateRoutines = {
                     navController.navigate(MaxxenRoutes.ROUTINES) { launchSingleTop = true }
                 },
+                onNavigateVision = {
+                    navController.navigate(MaxxenRoutes.VISION) { launchSingleTop = true }
+                },
+                onNavigateInterpreter = {
+                    navController.navigate(MaxxenRoutes.INTERPRETER) { launchSingleTop = true }
+                },
+                onRequestPinQuickSettingsTile = pinTileAction,
                 onNavigateConversationHistory = {
                     navController.navigate(MaxxenRoutes.CONVERSATION_HISTORY) { launchSingleTop = true }
                 },
@@ -329,6 +406,50 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 onNavigatePrivacy = {
                     navController.navigate(MaxxenRoutes.PRIVACY) { launchSingleTop = true }
                 },
+            )
+        }
+
+        composable(MaxxenRoutes.VISION) {
+            VisionScreen(
+                visionEnabled = settings.visionEnabled,
+                onBack = { navController.popBackStack() },
+                onSubmitVisionQuery = { base64, ocr, question ->
+                    navController.navigate(MaxxenRoutes.HUD) {
+                        popUpTo(MaxxenRoutes.HUD) { inclusive = false }
+                        launchSingleTop = true
+                    }
+                    viewModel.submitVisionQuery(base64, ocr, question)
+                },
+                onReadOcrAloud = { ocr ->
+                    navController.navigate(MaxxenRoutes.HUD) {
+                        popUpTo(MaxxenRoutes.HUD) { inclusive = false }
+                        launchSingleTop = true
+                    }
+                    viewModel.readOcrTextAloud(ocr)
+                },
+            )
+        }
+
+        composable(MaxxenRoutes.INTERPRETER) {
+            InterpreterScreen(
+                targetLanguage = settings.interpreterTargetLanguage,
+                turns = interpreterTurns,
+                isListening = isMicLive,
+                isTranslating = isInterpreterBusy,
+                errorMessage = lastError,
+                onBack = { navController.popBackStack() },
+                onSelectLanguage = { lang -> viewModel.setInterpreterTargetLanguage(lang) },
+                onListenAndTranslate = {
+                    if (!viewModel.permissionManager.hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                        runtimePermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        viewModel.startInterpreterListening()
+                    }
+                },
+                onStopAudio = { viewModel.stopSpeaking() },
+                onTranslateText = { txt -> viewModel.translateInterpreterText(txt, speakTranslation = true) },
+                onReplayTranslation = { txt -> viewModel.replayInterpreterTurn(txt) },
+                onClearHistory = { viewModel.clearInterpreterTurns() },
             )
         }
 
@@ -403,6 +524,9 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 onOpenNotificationListenerSettings = {
                     runCatching { context.startActivity(viewModel.permissionManager.openNotificationListenerSettingsIntent()) }
                 },
+                onOpenDndPolicySettings = {
+                    runCatching { context.startActivity(viewModel.permissionManager.openNotificationPolicySettingsIntent()) }
+                },
                 onOpenWriteSettings = {
                     runCatching { context.startActivity(viewModel.permissionManager.openWriteSettingsIntent()) }
                 },
@@ -453,8 +577,8 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 settings = settings,
                 availableVoices = availableVoices,
                 onBack = { navController.popBackStack() },
-                onSaveVoice = { rate, pitch, voice, lang, tone ->
-                    viewModel.updateVoiceSettings(rate, pitch, voice, lang, tone)
+                onSaveVoice = { rate, pitch, voice, lang, tone, loop ->
+                    viewModel.updateVoiceSettings(rate, pitch, voice, lang, tone, loop)
                 },
                 onTestVoice = { viewModel.speakTestSample() },
             )

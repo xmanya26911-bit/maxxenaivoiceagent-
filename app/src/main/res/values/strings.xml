@@ -10,4 +10,9 @@
     <string name="voice_interaction_label">MAXXENVOICE Assistant</string>
     <string name="routine_channel_name">MAXXENVOICE Routines &amp; Timers</string>
     <string name="routine_channel_desc">Alerts for finished countdown timers and scheduled routines.</string>
+    <string name="qs_tile_label">MAXXEN Ask</string>
+    <string name="widget_label">MAXXENVOICE</string>
+    <string name="widget_desc">Tap-to-Ask voice orb and Morning Briefing launcher.</string>
+    <string name="widget_tap_to_ask">ASK VOICE</string>
+    <string name="widget_briefing">BRIEFING</string>
 </resources>

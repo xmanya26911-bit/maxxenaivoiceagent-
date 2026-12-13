@@ -82,6 +82,7 @@ fun VoiceConfigScreen(
         voiceName: String,
         languageMode: SttLanguageMode,
         personalityTone: PersonalityTone,
+        continuousVoiceLoop: Boolean,
     ) -> Unit,
     onTestVoice: () -> Unit,
 ) {
@@ -90,6 +91,7 @@ fun VoiceConfigScreen(
     var selectedVoice by remember(settings.ttsVoiceName) { mutableStateOf(settings.ttsVoiceName) }
     var sttMode by remember(settings.sttLanguageMode) { mutableStateOf(settings.sttLanguageMode) }
     var tone by remember(settings.personalityTone) { mutableStateOf(settings.personalityTone) }
+    var continuousLoop by remember(settings.continuousVoiceLoop) { mutableStateOf(settings.continuousVoiceLoop) }
 
     val chipColors = FilterChipDefaults.filterChipColors(
         containerColor = MidnightCard,
@@ -146,6 +148,42 @@ fun VoiceConfigScreen(
                             colors = chipColors,
                         )
                     }
+                }
+            }
+
+            HudCard(borderColor = HudBorderBright) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Continuous Hands-Free Loop",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = "Automatically reopen the mic right after MAXXEN replies. Say \"stop\" or pause silently to exit.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = continuousLoop,
+                        onCheckedChange = {
+                            continuousLoop = it
+                            onSaveVoice(rate, pitch, selectedVoice, sttMode, tone, it)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = PureBlack,
+                            checkedTrackColor = PureWhite,
+                            uncheckedThumbColor = SilverAccent,
+                            uncheckedTrackColor = MidnightCard,
+                            uncheckedBorderColor = HudBorderBright,
+                        ),
+                        modifier = Modifier.testTag("voice_continuous_loop_switch"),
+                    )
                 }
             }
 
@@ -225,7 +263,7 @@ fun VoiceConfigScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = {
-                        onSaveVoice(rate, pitch, selectedVoice, sttMode, tone)
+                        onSaveVoice(rate, pitch, selectedVoice, sttMode, tone, continuousLoop)
                         onTestVoice()
                     },
                     border = BorderStroke(1.dp, HudBorderBright),
@@ -241,7 +279,7 @@ fun VoiceConfigScreen(
             }
 
             Button(
-                onClick = { onSaveVoice(rate, pitch, selectedVoice, sttMode, tone) },
+                onClick = { onSaveVoice(rate, pitch, selectedVoice, sttMode, tone, continuousLoop) },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PureWhite,
                     contentColor = PureBlack,

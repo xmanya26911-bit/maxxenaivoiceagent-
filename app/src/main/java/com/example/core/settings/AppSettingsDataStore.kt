@@ -71,6 +71,8 @@ data class MaxxenSettings(
     val activeSessionId: String = "",
     val autoUpdateEnabled: Boolean = true,
     val updateManifestUrl: String = "",
+    val continuousVoiceLoop: Boolean = false,
+    val interpreterTargetLanguage: String = "Hindi",
 ) {
     companion object {
         const val DEFAULT_BASE_URL = "https://api.bluesminds.com/v1"
@@ -143,6 +145,8 @@ class AppSettingsDataStore(private val context: Context) {
         val ACTIVE_SESSION_ID = stringPreferencesKey("active_session_id")
         val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
         val UPDATE_MANIFEST_URL = stringPreferencesKey("update_manifest_url")
+        val CONTINUOUS_VOICE_LOOP = booleanPreferencesKey("continuous_voice_loop")
+        val INTERPRETER_LANG = stringPreferencesKey("interpreter_target_language")
     }
 
     val settingsFlow: Flow<MaxxenSettings> = context.settingsDataStore.data.map { prefs ->
@@ -182,6 +186,8 @@ class AppSettingsDataStore(private val context: Context) {
             activeSessionId = prefs[Keys.ACTIVE_SESSION_ID] ?: "",
             autoUpdateEnabled = prefs[Keys.AUTO_UPDATE_ENABLED] ?: true,
             updateManifestUrl = prefs[Keys.UPDATE_MANIFEST_URL] ?: "",
+            continuousVoiceLoop = prefs[Keys.CONTINUOUS_VOICE_LOOP] ?: false,
+            interpreterTargetLanguage = prefs[Keys.INTERPRETER_LANG]?.ifBlank { "Hindi" } ?: "Hindi",
         )
     }
 
@@ -253,6 +259,7 @@ class AppSettingsDataStore(private val context: Context) {
         voiceName: String,
         languageMode: SttLanguageMode,
         personalityTone: PersonalityTone,
+        continuousVoiceLoop: Boolean = false,
     ) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.TTS_RATE] = speechRate.coerceIn(0.6f, 1.8f)
@@ -260,6 +267,19 @@ class AppSettingsDataStore(private val context: Context) {
             prefs[Keys.TTS_VOICE] = voiceName
             prefs[Keys.STT_LANG] = languageMode.name
             prefs[Keys.PERSONALITY] = personalityTone.name
+            prefs[Keys.CONTINUOUS_VOICE_LOOP] = continuousVoiceLoop
+        }
+    }
+
+    suspend fun setContinuousVoiceLoop(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.CONTINUOUS_VOICE_LOOP] = enabled
+        }
+    }
+
+    suspend fun setInterpreterTargetLanguage(language: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.INTERPRETER_LANG] = language.trim().ifBlank { "Hindi" }
         }
     }
 
