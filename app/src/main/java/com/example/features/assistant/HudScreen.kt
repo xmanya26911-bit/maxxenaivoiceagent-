@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.WbSunny
@@ -125,6 +127,8 @@ fun HudScreen(
     onDismissError: () -> Unit,
     onRunMorningBriefing: () -> Unit,
     onOpenRoutines: () -> Unit,
+    onOpenLiveVoice: () -> Unit,
+    onOpenTranscribe: () -> Unit,
     onOpenDashboard: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -207,6 +211,8 @@ fun HudScreen(
                             onDismissError = onDismissError,
                             onRunMorningBriefing = onRunMorningBriefing,
                             onOpenRoutines = onOpenRoutines,
+                            onOpenLiveVoice = onOpenLiveVoice,
+                            onOpenTranscribe = onOpenTranscribe,
                             onOpenCitation = onOpenCitation,
                             onQuickCommand = onSubmitText,
                         )
@@ -247,6 +253,8 @@ fun HudScreen(
                         onDismissError = onDismissError,
                         onRunMorningBriefing = onRunMorningBriefing,
                         onOpenRoutines = onOpenRoutines,
+                        onOpenLiveVoice = onOpenLiveVoice,
+                        onOpenTranscribe = onOpenTranscribe,
                         onOpenCitation = onOpenCitation,
                         onQuickCommand = onSubmitText,
                     )
@@ -463,6 +471,8 @@ private fun HudTelemetryReadout(
     onDismissError: () -> Unit,
     onRunMorningBriefing: () -> Unit,
     onOpenRoutines: () -> Unit,
+    onOpenLiveVoice: () -> Unit,
+    onOpenTranscribe: () -> Unit,
     onOpenCitation: (WebCitation) -> Unit,
     onQuickCommand: (String) -> Unit,
 ) {
@@ -613,6 +623,28 @@ private fun HudTelemetryReadout(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            AssistChip(
+                onClick = onOpenLiveVoice,
+                leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = PureBlack, modifier = Modifier.size(16.dp)) },
+                label = { Text("Live Voice", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), maxLines = 1) },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = PureWhite,
+                    labelColor = PureBlack,
+                ),
+                border = BorderStroke(1.dp, PureWhite),
+                modifier = Modifier.testTag("hud_live_voice_chip"),
+            )
+            AssistChip(
+                onClick = onOpenTranscribe,
+                leadingIcon = { Icon(Icons.Default.Subtitles, contentDescription = null, tint = PureWhite, modifier = Modifier.size(16.dp)) },
+                label = { Text("Transcribe", style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = MidnightCard,
+                    labelColor = PureWhite,
+                ),
+                border = BorderStroke(1.dp, HudBorderBright),
+                modifier = Modifier.testTag("hud_transcribe_chip"),
+            )
             AssistChip(
                 onClick = onRunMorningBriefing,
                 leadingIcon = { Icon(Icons.Default.WbSunny, contentDescription = null, tint = PureWhite, modifier = Modifier.size(16.dp)) },

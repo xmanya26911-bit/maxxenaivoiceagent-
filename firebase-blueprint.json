@@ -1,0 +1,220 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated MAXXENVOICE user profile and cloud sync preference.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google Sign-In."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional authenticated user email."
+        },
+        "cloudSyncEnabled": {
+          "type": "boolean",
+          "description": "Whether Firestore cloud sync is active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on update."
+        }
+      },
+      "required": ["userId", "displayName", "cloudSyncEnabled", "createdAt", "updatedAt"]
+    },
+    "CloudMemory": {
+      "title": "CloudMemory",
+      "description": "User-authored assistant memory fact synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "memoryKey": {
+          "type": "string",
+          "description": "Short key identifying the remembered fact."
+        },
+        "memoryValue": {
+          "type": "string",
+          "description": "Redacted preference or context value."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["PREFERENCE", "TASK", "VOICE", "CONTEXT"],
+          "description": "Memory category."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "memoryKey", "memoryValue", "category", "createdAt", "updatedAt"]
+    },
+    "CloudRoutine": {
+      "title": "CloudRoutine",
+      "description": "User-configured multi-step voice or scheduled automation routine.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the automation routine."
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable description of routine actions."
+        },
+        "triggerType": {
+          "type": "string",
+          "enum": ["MANUAL", "SCHEDULED", "VOICE_PHRASE"],
+          "description": "How the routine is triggered."
+        },
+        "voicePhrase": {
+          "type": "string",
+          "description": "Optional voice activation phrase."
+        },
+        "scheduleHour": {
+          "type": "integer",
+          "description": "Scheduled hour (0-23) or -1 if unscheduled."
+        },
+        "scheduleMinute": {
+          "type": "integer",
+          "description": "Scheduled minute (0-59)."
+        },
+        "stepsJson": {
+          "type": "string",
+          "description": "Serialized list of routine steps."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the routine is enabled."
+        },
+        "builtIn": {
+          "type": "boolean",
+          "description": "Whether the routine is a starter preset."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "description",
+        "triggerType",
+        "voicePhrase",
+        "scheduleHour",
+        "scheduleMinute",
+        "stepsJson",
+        "enabled",
+        "builtIn",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudTranscript": {
+      "title": "CloudTranscript",
+      "description": "Structured audio transcription saved from Gemini Audio Transcriber.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "sourceLabel": {
+          "type": "string",
+          "description": "Origin filename or voice note label."
+        },
+        "detectedLanguage": {
+          "type": "string",
+          "description": "Detected language label."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Concise summary of the recording."
+        },
+        "verbatimTranscript": {
+          "type": "string",
+          "description": "Full verbatim transcript text."
+        },
+        "segments": {
+          "type": "array",
+          "description": "Bounded list of timestamped/speaker transcript segments."
+        },
+        "actionItems": {
+          "type": "array",
+          "description": "Bounded list of extracted action items."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "sourceLabel",
+        "detectedLanguage",
+        "summary",
+        "verbatimTranscript",
+        "segments",
+        "actionItems",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile document isolated strictly to the owning user."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/CloudMemory" },
+      "description": "Assistant memory facts synced per authenticated user."
+    },
+    "/users/{userId}/routines/{routineId}": {
+      "schema": { "$ref": "#/entities/CloudRoutine" },
+      "description": "Voice and scheduled automation routines synced per authenticated user."
+    },
+    "/users/{userId}/transcripts/{transcriptId}": {
+      "schema": { "$ref": "#/entities/CloudTranscript" },
+      "description": "Saved Gemini audio transcriptions per authenticated user."
+    }
+  }
+}

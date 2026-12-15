@@ -1,7 +1,9 @@
 package com.example
 
 import com.example.core.ai.AiEndpointResolver
+import com.example.core.ai.GeminiAudioTranscriber
 import com.example.core.ai.HindiHinglishNormalizer
+import com.example.core.audio.WavAudioRecorder
 import com.example.core.automation.ActionSafetyLevel
 import com.example.core.automation.ActionSafetyPolicy
 import com.example.core.automation.RoutineStepCodec
@@ -76,11 +78,12 @@ class MaxxenCoreUnitTest {
     }
 
     @Test
-    fun `sensitive data filter redacts bearer tokens and otp credentials`() {
-        val sample = "Authorization: Bearer sk_live_1234567890abcdef OTP: 482910"
+    fun `sensitive data filter redacts bearer tokens, google api keys, and otp credentials`() {
+        val sample = "Authorization: Bearer sk_live_1234567890abcdef key=AIzaSyExampleKey1234567890_TestKey OTP: 482910"
         assertTrue(SensitiveDataFilter.containsSensitiveCredential(sample))
         val redacted = SensitiveDataFilter.redact(sample)
         assertFalse(redacted.contains("sk_live_1234567890abcdef"))
+        assertFalse(redacted.contains("AIzaSyExampleKey1234567890_TestKey"))
         assertFalse(redacted.contains("482910"))
     }
 
@@ -205,5 +208,20 @@ class MaxxenCoreUnitTest {
 
         val webNorm = HindiHinglishNormalizer.normalize("Android 16 news search karo")
         assertEquals("Search the web for Android 16 news.", webNorm.normalizedText)
+    }
+
+    @Test
+    fun `wav audio encoder writes valid RIFF WAVE header and audio mime inference handles common formats`() {
+        val pcm = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
+        val wav = WavAudioRecorder.encodePcmToWav(pcm, sampleRate = 16_000, channels = 1, bitsPerSample = 16)
+        assertEquals(52, wav.size)
+        assertEquals("RIFF", String(wav.copyOfRange(0, 4), Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav.copyOfRange(8, 12), Charsets.US_ASCII))
+        assertEquals("data", String(wav.copyOfRange(36, 40), Charsets.US_ASCII))
+
+        assertEquals("audio/mpeg", GeminiAudioTranscriber.inferAudioMimeType(null, "meeting_notes.mp3"))
+        assertEquals("audio/mp4", GeminiAudioTranscriber.inferAudioMimeType(null, "voice_memo.m4a"))
+        assertEquals("audio/ogg", GeminiAudioTranscriber.inferAudioMimeType("audio/ogg", "clip.ogg"))
+        assertEquals("audio/wav", GeminiAudioTranscriber.inferAudioMimeType("application/octet-stream", "note.wav"))
     }
 }

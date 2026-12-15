@@ -3,15 +3,22 @@ package com.example.features.assistant
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
+import android.util.Log
 import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.ai.AiMessage
 import com.example.core.ai.AiStreamEvent
 import com.example.core.ai.AiToolCall
+import com.example.core.ai.AudioTranscriptionUiState
 import com.example.core.ai.BluesMindsClient
 import com.example.core.ai.ConnectionDiagnosticResult
+import com.example.core.ai.GeminiAudioTranscriber
+import com.example.core.ai.GeminiLiveVoiceController
 import com.example.core.ai.HindiHinglishNormalizer
+import com.example.core.ai.LiveVoiceState
+import com.example.core.audio.WavAudioRecorder
 import com.example.core.automation.ActionSafetyLevel
 import com.example.core.automation.ActionSafetyPolicy
 import com.example.core.automation.AlarmTimerManager
@@ -53,9 +60,11 @@ import com.example.core.workspace.WorkspaceConnectionState
 import com.example.features.interpreter.InterpreterTurnUi
 import com.example.services.ScreenCaptureService
 import com.example.services.VoiceForegroundService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -109,6 +118,9 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         workspaceClient = workspaceClient,
     )
     private val aiClient = BluesMindsClient(secretVault)
+    private val liveVoiceController = GeminiLiveVoiceController(viewModelScope)
+    private val wavAudioRecorder = WavAudioRecorder(viewModelScope)
+    private val audioTranscriber = GeminiAudioTranscriber(appContext)
     val appUpdateController = AppUpdateController(appContext)
     private val ttsManager = MaxxenTtsManager(appContext)
     private val sttManager = MaxxenSttManager(appContext)
@@ -264,6 +276,15 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isInterpreterBusy = MutableStateFlow(false)
     val isInterpreterBusy: StateFlow<Boolean> = _isInterpreterBusy.asStateFlow()
+
+    val liveVoiceState: StateFlow<LiveVoiceState> = liveVoiceController.state
+    val liveVoiceOptions: List<String> get() = liveVoiceController.availableVoices
+
+    private val _transcribeUiState = MutableStateFlow<AudioTranscriptionUiState>(AudioTranscriptionUiState.Idle)
+    val transcribeUiState: StateFlow<AudioTranscriptionUiState> = _transcribeUiState.asStateFlow()
+    val isRecordingAudio: StateFlow<Boolean> = wavAudioRecorder.isRecording
+    val recorderElapsedMs: StateFlow<Long> = wavAudioRecorder.elapsedMs
+    val recorderAmplitude: StateFlow<Float> = wavAudioRecorder.amplitude
 
     @Volatile
     private var cancelLoopRequested: Boolean = false
@@ -639,11 +660,16 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun toggleRoutineEnabled(routine: RoutineEntity, enabled: Boolean) {
+    fun toggleRoutineEnabled(
+        routine: RoutineEntity,
+        enabled: Boolean,
+        onUpdated: (RoutineEntity) -> Unit = {},
+    ) {
         viewModelScope.launch {
             val updated = routine.copy(enabled = enabled)
             memoryRepository.upsertRoutine(updated)
             routineScheduler.syncSchedule(updated)
+            onUpdated(updated)
         }
     }
 
@@ -654,6 +680,7 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         scheduleHour: Int,
         scheduleMinute: Int,
         steps: List<RoutineStepSpec>,
+        onCreated: (RoutineEntity) -> Unit = {},
     ) {
         viewModelScope.launch {
             val entity = RoutineEntity(
@@ -670,13 +697,42 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
             )
             memoryRepository.upsertRoutine(entity)
             routineScheduler.syncSchedule(entity)
+            onCreated(entity)
         }
     }
 
-    fun deleteRoutine(routineId: String) {
+    fun deleteRoutine(routineId: String, onDeleted: (String) -> Unit = {}) {
         viewModelScope.launch {
             routineScheduler.cancelSchedule(routineId)
             memoryRepository.deleteRoutine(routineId)
+            onDeleted(routineId)
+        }
+    }
+
+    fun importCloudRoutines(cloudRoutines: List<RoutineEntity>) {
+        if (cloudRoutines.isEmpty()) return
+        viewModelScope.launch {
+            val existingById = memoryRepository.getAllRoutines().associateBy { it.id }
+            cloudRoutines.forEach { remote ->
+                val local = existingById[remote.id]
+                if (local == null || local.name != remote.name || local.enabled != remote.enabled || local.stepsJson != remote.stepsJson) {
+                    memoryRepository.upsertRoutine(remote)
+                    routineScheduler.syncSchedule(remote)
+                }
+            }
+        }
+    }
+
+    fun importCloudMemories(cloudMemories: List<AssistantMemoryEntity>) {
+        if (cloudMemories.isEmpty()) return
+        viewModelScope.launch {
+            val existingByKey = memoryRepository.getAllMemoryFacts().associateBy { it.memoryKey }
+            cloudMemories.forEach { remote ->
+                val local = existingByKey[remote.memoryKey]
+                if (local == null || remote.updatedAt > local.updatedAt) {
+                    memoryRepository.rememberFact(remote.memoryKey, remote.memoryValue, remote.category)
+                }
+            }
         }
     }
 
@@ -1488,9 +1544,10 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun deleteMemoryFact(key: String) {
+    fun deleteMemoryFact(key: String, onDeleted: (String) -> Unit = {}) {
         viewModelScope.launch {
             memoryRepository.forgetFact(key)
+            onDeleted(key)
         }
     }
 
@@ -1556,8 +1613,103 @@ class MaxxenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun selectLiveVoice(voice: String) {
+        liveVoiceController.selectVoice(voice)
+    }
+
+    fun startLiveVoiceConversation() {
+        ttsManager.stop()
+        sttManager.stopListening()
+        wakeWordEngine.pausedForActiveCommand = true
+        liveVoiceController.startConversation()
+    }
+
+    fun stopLiveVoiceConversation() {
+        liveVoiceController.stopConversation()
+        wakeWordEngine.pausedForActiveCommand = false
+    }
+
+    fun sendLiveVoiceText(text: String) {
+        liveVoiceController.sendTextPrompt(text)
+    }
+
+    fun startAudioRecordingForTranscription() {
+        ttsManager.stop()
+        sttManager.stopListening()
+        wavAudioRecorder.startRecording().onFailure { err ->
+            _transcribeUiState.value = AudioTranscriptionUiState.Error(
+                err.localizedMessage ?: "Unable to start microphone recording.",
+            )
+        }
+    }
+
+    fun stopRecordingAndTranscribe(includeTimestamps: Boolean) {
+        viewModelScope.launch {
+            _transcribeUiState.value = AudioTranscriptionUiState.Loading("Recorded Voice Note")
+            try {
+                val wavBytes = wavAudioRecorder.stopAndBuildWav()
+                val res = audioTranscriber.transcribeAudioBytes(
+                    audioBytes = wavBytes,
+                    mimeType = "audio/wav",
+                    sourceLabel = "Recorded Voice Note",
+                    includeTimestamps = includeTimestamps,
+                    onStreamingChunk = { partial ->
+                        _transcribeUiState.value = AudioTranscriptionUiState.Streaming("Recorded Voice Note", partial)
+                    },
+                )
+                _transcribeUiState.value = AudioTranscriptionUiState.Success(res)
+            } catch (e: TimeoutCancellationException) {
+                Log.e("MaxxenViewModel", "Audio recording transcription timed out", e)
+                _transcribeUiState.value = AudioTranscriptionUiState.Error("Transcription timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("MaxxenViewModel", "Audio recording transcription failed", e)
+                _transcribeUiState.value = AudioTranscriptionUiState.Error(
+                    e.localizedMessage ?: "Audio transcription failed.",
+                )
+            }
+        }
+    }
+
+    fun transcribePickedAudioUri(uri: Uri, includeTimestamps: Boolean) {
+        viewModelScope.launch {
+            _transcribeUiState.value = AudioTranscriptionUiState.Loading("Selected Audio File")
+            try {
+                val (bytes, mime, label) = audioTranscriber.readAudioUri(uri)
+                val res = audioTranscriber.transcribeAudioBytes(
+                    audioBytes = bytes,
+                    mimeType = mime,
+                    sourceLabel = label,
+                    includeTimestamps = includeTimestamps,
+                    onStreamingChunk = { partial ->
+                        _transcribeUiState.value = AudioTranscriptionUiState.Streaming(label, partial)
+                    },
+                )
+                _transcribeUiState.value = AudioTranscriptionUiState.Success(res)
+            } catch (e: TimeoutCancellationException) {
+                Log.e("MaxxenViewModel", "Audio file transcription timed out", e)
+                _transcribeUiState.value = AudioTranscriptionUiState.Error("Transcription timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("MaxxenViewModel", "Audio file transcription failed", e)
+                _transcribeUiState.value = AudioTranscriptionUiState.Error(
+                    e.localizedMessage ?: "Unable to transcribe selected audio file.",
+                )
+            }
+        }
+    }
+
+    fun clearTranscriptionState() {
+        wavAudioRecorder.cancelRecording()
+        _transcribeUiState.value = AudioTranscriptionUiState.Idle
+    }
+
     override fun onCleared() {
         super.onCleared()
+        liveVoiceController.close()
+        wavAudioRecorder.cancelRecording()
         appUpdateController.release()
         sttManager.cancel()
         ttsManager.release()

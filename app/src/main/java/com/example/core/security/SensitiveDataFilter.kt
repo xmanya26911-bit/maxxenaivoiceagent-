@@ -17,7 +17,7 @@ object SensitiveDataFilter {
         """\b(?:\d{4,8})\b(?=.*\b(?:otp|code|pin|password|verify|login)\b)|\b(?:otp|code|pin|password|verify|login)\b.*\b(?:\d{4,8})\b""",
         RegexOption.IGNORE_CASE,
     )
-    private val apiKeyPattern = Regex("""\b(?:sk|bm|nvapi|AIza|ghp)_[A-Za-z0-9_-]{8,}\b""")
+    private val apiKeyPattern = Regex("""\b(?:sk|bm|nvapi|ghp)_[A-Za-z0-9_-]{8,}\b|\bAIza[0-9A-Za-z_-]{20,}\b""")
 
     fun containsSensitiveCredential(text: String): Boolean {
         if (text.isBlank()) return false

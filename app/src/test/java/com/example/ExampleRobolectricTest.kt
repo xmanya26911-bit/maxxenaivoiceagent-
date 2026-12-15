@@ -5,10 +5,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.ai.GeminiAudioTranscriber
+import com.example.core.firebase.toSafeFirestoreId
 import com.example.core.web.WebAndWorldTools
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,10 +26,18 @@ class ExampleRobolectricTest {
     val composeTestRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun `app name matches MAXXENVOICE`() {
+    fun `app name matches MAXXENVOICE and firestore config exists`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
+        val databaseId = context.getString(R.string.firestore_database_id)
         assertEquals("MAXXENVOICE", appName)
+        assertTrue(databaseId.isNotBlank())
+    }
+
+    @Test
+    fun `toSafeFirestoreId sanitizes keys for security rules regex`() {
+        assertEquals("preferred_city", toSafeFirestoreId("preferred city!"))
+        assertTrue(toSafeFirestoreId("   ").startsWith("item_"))
     }
 
     @Test
@@ -67,124 +75,29 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `compact phone displays setup, HUD, Auto-Update, All Permissions, and Custom AI Config`() {
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("setup_api_key_input").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("setup_api_key_input").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("setup_test_connection_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("setup_skip_button").performScrollTo().assertIsDisplayed()
+    fun `gemini audio transcription structured JSON parses cleanly`() {
+        val raw = """
+            {
+              "detectedLanguage": "English & Hinglish",
+              "summary": "Quick team standup covering release checks.",
+              "verbatimTranscript": "Let's finalize the Android release build today.",
+              "segments": ["[00:00] Speaker 1: Let's finalize the Android release build today."],
+              "actionItems": ["Run release smoke checks"]
+            }
+        """.trimIndent()
+        val parsed = GeminiAudioTranscriber.parseTranscriptionJson("standup.m4a", raw)
+        assertEquals("English & Hinglish", parsed.detectedLanguage)
+        assertEquals("Let's finalize the Android release build today.", parsed.verbatimTranscript)
+        assertEquals(1, parsed.segments.size)
+        assertEquals("Run release smoke checks", parsed.actionItems.first())
+    }
 
-        composeTestRule.onNodeWithTag("setup_skip_button").performClick()
+    @Test
+    fun `unauthenticated cold start renders AuthScreen gate with Google Sign-In button`() {
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("hud_mic_fab").fetchSemanticsNodes().isNotEmpty()
+            composeTestRule.onAllNodesWithTag("auth_screen_title").fetchSemanticsNodes().isNotEmpty()
         }
-        composeTestRule.onNodeWithTag("hud_waveform_orb").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("hud_mic_fab").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("hud_text_input").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("hud_vision_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("hud_interpreter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("hud_loop_chip").assertIsDisplayed()
-
-        // Wave 2 CUJ: HUD -> Camera Vision & Photo Picker screen -> Back to HUD
-        composeTestRule.onNodeWithTag("hud_vision_button").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("vision_pick_photo_button").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("vision_pick_photo_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.activityRule.scenario.onActivity { activity ->
-            activity.onBackPressedDispatcher.onBackPressed()
-        }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("hud_interpreter_button").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // Wave 2 CUJ: HUD -> Live Interpreter screen -> Back to HUD
-        composeTestRule.onNodeWithTag("hud_interpreter_button").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("interpreter_listen_button").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("interpreter_listen_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("interpreter_text_input").assertIsDisplayed()
-        composeTestRule.activityRule.scenario.onActivity { activity ->
-            activity.onBackPressedDispatcher.onBackPressed()
-        }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("hud_dashboard_button").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // Dashboard + Working Auto-Update button
-        composeTestRule.onNodeWithTag("hud_dashboard_button").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("dashboard_auto_update_button").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("dashboard_auto_update_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dashboard_auto_update_switch").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dashboard_workspace_connect_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dashboard_morning_briefing_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dashboard_auto_update_button").performClick()
-
-        // Navigate to Routines & Timers console and create a custom routine
-        composeTestRule.onNodeWithTag("nav_routines").performScrollTo().performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("routines_create_button").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("routines_create_button").assertIsDisplayed()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("routine_card_routine_morning_briefing").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("routines_create_button").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("routine_name_input").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("routine_name_input").performScrollTo().performTextReplacement("Evening Prep")
-        composeTestRule.onNodeWithTag("routine_save_button").performScrollTo().performClick()
-
-        // Return to Dashboard -> Permissions & Assistant Role Manager + DND Policy
-        composeTestRule.activityRule.scenario.onActivity { activity ->
-            activity.onBackPressedDispatcher.onBackPressed()
-        }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("nav_permissions").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("nav_permissions").performScrollTo().performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("grant_all_permissions_button").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("grant_all_permissions_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("set_default_assistant_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("battery_optimization_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dnd_policy_button").performScrollTo().assertIsDisplayed()
-
-        // Navigate back to Dashboard -> Voice Config -> verify continuous loop switch
-        composeTestRule.activityRule.scenario.onActivity { activity ->
-            activity.onBackPressedDispatcher.onBackPressed()
-        }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("nav_voice_config").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("nav_voice_config").performScrollTo().performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("voice_continuous_loop_switch").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("voice_continuous_loop_switch").performScrollTo().assertIsDisplayed()
-
-        // Navigate back to Dashboard -> AI & API Configuration -> verify custom base URL & model
-        composeTestRule.activityRule.scenario.onActivity { activity ->
-            activity.onBackPressedDispatcher.onBackPressed()
-        }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("nav_ai_config").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("nav_ai_config").performScrollTo().performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            composeTestRule.onAllNodesWithTag("ai_config_base_url_input").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithTag("ai_preset_openai").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("ai_config_base_url_input").performScrollTo()
-            .performTextReplacement("https://custom.llm.example.com/v1")
-        composeTestRule.onNodeWithTag("ai_config_model_input").performScrollTo()
-            .performTextReplacement("custom-model-v1")
-        composeTestRule.onNodeWithTag("ai_config_save_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("auth_screen_title").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
     }
 }

@@ -24,6 +24,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.example.core.firebase.CloudSyncViewModel
+import com.example.core.firebase.UiState
 import com.example.core.update.AppUpdateState
 import com.example.features.assistant.HudScreen
 import com.example.features.assistant.MaxxenViewModel
@@ -31,6 +33,7 @@ import com.example.features.dashboard.DashboardScreen
 import com.example.features.history.AutomationHistoryScreen
 import com.example.features.history.ConversationHistoryScreen
 import com.example.features.interpreter.InterpreterScreen
+import com.example.features.live.LiveVoiceScreen
 import com.example.features.routines.RoutinesScreen
 import com.example.features.settings.AiConfigScreen
 import com.example.features.settings.FirstLaunchSetupScreen
@@ -38,6 +41,7 @@ import com.example.features.settings.PermissionsManagerScreen
 import com.example.features.settings.PrivacySettingsScreen
 import com.example.features.settings.VoiceConfigScreen
 import com.example.features.settings.WakeWordSettingsScreen
+import com.example.features.transcribe.AudioTranscribeScreen
 import com.example.features.vision.VisionScreen
 import com.example.services.MaxxenQuickSettingsTileService
 import com.example.ui.theme.PureBlack
@@ -48,6 +52,8 @@ object MaxxenRoutes {
     const val DASHBOARD = "dashboard"
     const val VISION = "vision"
     const val INTERPRETER = "interpreter"
+    const val LIVE_VOICE = "live_voice"
+    const val TRANSCRIBE = "transcribe"
     const val ROUTINES = "routines"
     const val CONVERSATION_HISTORY = "conversation_history"
     const val PERMISSIONS = "permissions"
@@ -59,7 +65,12 @@ object MaxxenRoutes {
 }
 
 @Composable
-fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
+fun MaxxenNavGraph(
+    viewModel: MaxxenViewModel,
+    cloudSyncViewModel: CloudSyncViewModel? = null,
+    cloudAccountLabel: String? = null,
+    onSignOut: () -> Unit = {},
+) {
     val context = LocalContext.current
     val navController = rememberNavController()
 
@@ -98,6 +109,19 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
     val isInterpreterBusy by viewModel.isInterpreterBusy.collectAsStateWithLifecycle()
     val pendingBriefingLaunch by viewModel.pendingBriefingLaunch.collectAsStateWithLifecycle()
     val pendingSharedText by viewModel.pendingSharedText.collectAsStateWithLifecycle()
+    val liveVoiceState by viewModel.liveVoiceState.collectAsStateWithLifecycle()
+    val transcribeUiState by viewModel.transcribeUiState.collectAsStateWithLifecycle()
+    val isRecordingAudio by viewModel.isRecordingAudio.collectAsStateWithLifecycle()
+    val recorderElapsedMs by viewModel.recorderElapsedMs.collectAsStateWithLifecycle()
+    val recorderAmplitude by viewModel.recorderAmplitude.collectAsStateWithLifecycle()
+    val cloudMemoriesState = cloudSyncViewModel?.memoriesState?.collectAsStateWithLifecycle()?.value
+        ?: UiState.Success(emptyList())
+    val cloudRoutinesState = cloudSyncViewModel?.routinesState?.collectAsStateWithLifecycle()?.value
+        ?: UiState.Success(emptyList())
+    val cloudTranscriptsState = cloudSyncViewModel?.transcriptsState?.collectAsStateWithLifecycle()?.value
+        ?: UiState.Success(emptyList())
+    val isCloudSyncing = cloudSyncViewModel?.isSyncing?.collectAsStateWithLifecycle()?.value ?: false
+    val cloudSyncMessage = cloudSyncViewModel?.syncMessage?.collectAsStateWithLifecycle()?.value
 
     val runtimePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -304,6 +328,12 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 onOpenRoutines = {
                     navController.navigate(MaxxenRoutes.ROUTINES) { launchSingleTop = true }
                 },
+                onOpenLiveVoice = {
+                    navController.navigate(MaxxenRoutes.LIVE_VOICE) { launchSingleTop = true }
+                },
+                onOpenTranscribe = {
+                    navController.navigate(MaxxenRoutes.TRANSCRIBE) { launchSingleTop = true }
+                },
                 onOpenDashboard = {
                     viewModel.refreshPermissionsAndTelemetry()
                     navController.navigate(MaxxenRoutes.DASHBOARD) { launchSingleTop = true }
@@ -339,6 +369,16 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 permissionSnapshot = permissionSnapshot,
                 updateState = updateState,
                 workspaceState = workspaceState,
+                cloudAccountLabel = cloudAccountLabel,
+                cloudMemoriesState = cloudMemoriesState,
+                cloudRoutinesState = cloudRoutinesState,
+                cloudTranscriptsState = cloudTranscriptsState,
+                isCloudSyncing = isCloudSyncing,
+                cloudSyncMessage = cloudSyncMessage,
+                onSyncNow = {
+                    cloudSyncViewModel?.syncLocalSnapshotNow(memories, routines)
+                },
+                onSignOut = onSignOut,
                 routineCount = routines.size,
                 activeTimerCount = liveTimers.size,
                 topApps = topApps,
@@ -376,6 +416,12 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 },
                 onNavigateRoutines = {
                     navController.navigate(MaxxenRoutes.ROUTINES) { launchSingleTop = true }
+                },
+                onNavigateLiveVoice = {
+                    navController.navigate(MaxxenRoutes.LIVE_VOICE) { launchSingleTop = true }
+                },
+                onNavigateTranscribe = {
+                    navController.navigate(MaxxenRoutes.TRANSCRIBE) { launchSingleTop = true }
                 },
                 onNavigateVision = {
                     navController.navigate(MaxxenRoutes.VISION) { launchSingleTop = true }
@@ -453,6 +499,45 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
             )
         }
 
+        composable(MaxxenRoutes.LIVE_VOICE) {
+            LiveVoiceScreen(
+                state = liveVoiceState,
+                availableVoices = viewModel.liveVoiceOptions,
+                onBack = { navController.popBackStack() },
+                onSelectVoice = { viewModel.selectLiveVoice(it) },
+                onStartConversation = { viewModel.startLiveVoiceConversation() },
+                onStopConversation = { viewModel.stopLiveVoiceConversation() },
+                onSendLiveText = { viewModel.sendLiveVoiceText(it) },
+            )
+        }
+
+        composable(MaxxenRoutes.TRANSCRIBE) {
+            AudioTranscribeScreen(
+                uiState = transcribeUiState,
+                isRecording = isRecordingAudio,
+                elapsedMs = recorderElapsedMs,
+                amplitude = recorderAmplitude,
+                cloudTranscriptsState = cloudTranscriptsState,
+                isSavingToCloud = isCloudSyncing,
+                cloudStatusNotice = cloudSyncMessage,
+                onBack = { navController.popBackStack() },
+                onStartRecording = { viewModel.startAudioRecordingForTranscription() },
+                onStopAndTranscribe = { includeTimestamps -> viewModel.stopRecordingAndTranscribe(includeTimestamps) },
+                onTranscribePickedUri = { uri, includeTimestamps -> viewModel.transcribePickedAudioUri(uri, includeTimestamps) },
+                onReadAloud = { text -> viewModel.replayInterpreterTurn(text) },
+                onSendToAssistant = { prompt ->
+                    navController.navigate(MaxxenRoutes.HUD) {
+                        popUpTo(MaxxenRoutes.HUD) { inclusive = false }
+                        launchSingleTop = true
+                    }
+                    viewModel.submitUserCommand(prompt, speakReply = false)
+                },
+                onSaveToCloud = { res -> cloudSyncViewModel?.saveTranscript(res) },
+                onDeleteCloudTranscript = { id -> cloudSyncViewModel?.deleteTranscript(id) },
+                onClearResult = { viewModel.clearTranscriptionState() },
+            )
+        }
+
         composable(MaxxenRoutes.ROUTINES) {
             RoutinesScreen(
                 routines = routines,
@@ -466,13 +551,19 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                     viewModel.runRoutine(routineId, speakReply = false)
                 },
                 onToggleRoutine = { routine, enabled ->
-                    viewModel.toggleRoutineEnabled(routine, enabled)
+                    viewModel.toggleRoutineEnabled(routine, enabled) { updated ->
+                        cloudSyncViewModel?.pushRoutine(updated)
+                    }
                 },
                 onCreateRoutine = { name, voicePhrase, triggerType, hour, min, steps ->
-                    viewModel.createCustomRoutine(name, voicePhrase, triggerType, hour, min, steps)
+                    viewModel.createCustomRoutine(name, voicePhrase, triggerType, hour, min, steps) { created ->
+                        cloudSyncViewModel?.pushRoutine(created)
+                    }
                 },
                 onDeleteRoutine = { routineId ->
-                    viewModel.deleteRoutine(routineId)
+                    viewModel.deleteRoutine(routineId) { deletedId ->
+                        cloudSyncViewModel?.deleteRoutine(deletedId)
+                    }
                 },
                 onStartQuickTimer = { mins, label ->
                     viewModel.startQuickTimer(mins, label)
@@ -629,7 +720,11 @@ fun MaxxenNavGraph(viewModel: MaxxenViewModel) {
                 onBack = { navController.popBackStack() },
                 onToggleSaveHistory = { viewModel.updatePrivacyToggles(it, settings.saveAutomationLogs) },
                 onToggleSaveAudit = { viewModel.updatePrivacyToggles(settings.saveConversationHistory, it) },
-                onDeleteMemoryFact = { viewModel.deleteMemoryFact(it) },
+                onDeleteMemoryFact = { key ->
+                    viewModel.deleteMemoryFact(key) { deletedKey ->
+                        cloudSyncViewModel?.deleteMemory(deletedKey)
+                    }
+                },
                 onClearHistory = { viewModel.clearConversationHistory() },
                 onClearAuditLogs = { viewModel.clearAuditLogs() },
                 onWipeAllData = { viewModel.wipeAllLocalData() },

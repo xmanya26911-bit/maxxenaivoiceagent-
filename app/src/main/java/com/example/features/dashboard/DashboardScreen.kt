@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Assistant
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Translate
@@ -73,6 +75,10 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.core.database.AppUsageEntity
 import com.example.core.database.AutomationAuditEntity
+import com.example.core.firebase.CloudMemoryDoc
+import com.example.core.firebase.CloudRoutineDoc
+import com.example.core.firebase.CloudTranscriptDoc
+import com.example.core.firebase.UiState
 import com.example.core.permissions.PermissionSnapshot
 import com.example.core.settings.MaxxenSettings
 import com.example.core.update.AppUpdateState
@@ -101,6 +107,14 @@ fun DashboardScreen(
     permissionSnapshot: PermissionSnapshot,
     updateState: AppUpdateState,
     workspaceState: WorkspaceConnectionState,
+    cloudAccountLabel: String? = null,
+    cloudMemoriesState: UiState<List<CloudMemoryDoc>> = UiState.Loading,
+    cloudRoutinesState: UiState<List<CloudRoutineDoc>> = UiState.Loading,
+    cloudTranscriptsState: UiState<List<CloudTranscriptDoc>> = UiState.Loading,
+    isCloudSyncing: Boolean = false,
+    cloudSyncMessage: String? = null,
+    onSyncNow: () -> Unit = {},
+    onSignOut: () -> Unit = {},
     routineCount: Int,
     activeTimerCount: Int,
     topApps: List<AppUsageEntity>,
@@ -117,6 +131,8 @@ fun DashboardScreen(
     onCompletePlayUpdate: () -> Unit,
     onOpenExternalUpdateUrl: (String?) -> Unit,
     onNavigateRoutines: () -> Unit,
+    onNavigateLiveVoice: () -> Unit,
+    onNavigateTranscribe: () -> Unit,
     onNavigateVision: () -> Unit,
     onNavigateInterpreter: () -> Unit,
     onRequestPinQuickSettingsTile: (() -> Unit)? = null,
@@ -262,6 +278,81 @@ fun DashboardScreen(
                                 .testTag("dashboard_morning_briefing_button"),
                         ) {
                             Text("Briefing", color = PureWhite)
+                        }
+                    }
+                }
+            }
+
+            if (cloudAccountLabel != null) {
+                val syncedMemCount = (cloudMemoriesState as? UiState.Success)?.data?.size ?: 0
+                val syncedRoutineCount = (cloudRoutinesState as? UiState.Success)?.data?.size ?: 0
+                val syncedTranscriptCount = (cloudTranscriptsState as? UiState.Success)?.data?.size ?: 0
+                val cloudError = (cloudRoutinesState as? UiState.Error)?.message
+                    ?: (cloudMemoriesState as? UiState.Error)?.message
+                    ?: (cloudTranscriptsState as? UiState.Error)?.message
+                val chipLabel = when {
+                    isCloudSyncing -> "SYNCING"
+                    cloudError != null -> "SYNC ERROR"
+                    cloudRoutinesState is UiState.Success -> "LIVE SYNC"
+                    else -> "CONNECTING"
+                }
+
+                HudCard(
+                    borderColor = HudBorderBright,
+                    modifier = Modifier.testTag("dashboard_firebase_card"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        HudSectionHeader("Firebase Cloud Sync")
+                        HudStatusChip(
+                            label = chipLabel,
+                            accent = PureWhite,
+                            pulsingDot = isCloudSyncing,
+                            inverted = cloudError == null && cloudRoutinesState is UiState.Success,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = cloudError
+                            ?: "Signed in: $cloudAccountLabel • $syncedRoutineCount routines, $syncedMemCount memories, $syncedTranscriptCount transcripts",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (cloudError != null) PureWhite else TextPrimary,
+                    )
+                    if (!cloudSyncMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = cloudSyncMessage,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SilverAccent,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onSyncNow,
+                            enabled = !isCloudSyncing,
+                            colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = PureBlack),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("dashboard_cloud_sync_button"),
+                        ) {
+                            Text(
+                                text = if (isCloudSyncing) "Syncing..." else "Sync Now",
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            border = BorderStroke(1.dp, HudBorderBright),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("dashboard_sign_out_button"),
+                        ) {
+                            Text("Sign Out", color = TextSecondary)
                         }
                     }
                 }
@@ -551,6 +642,20 @@ fun DashboardScreen(
             }
 
             HudSectionHeader("MAXXENVOICE Consoles")
+            ConsoleNavTile(
+                icon = Icons.Default.GraphicEq,
+                title = "Gemini Live Voice",
+                subtitle = "Real-time bidirectional voice conversation (gemini-4-live)",
+                testTag = "nav_live_voice",
+                onClick = onNavigateLiveVoice,
+            )
+            ConsoleNavTile(
+                icon = Icons.Default.Subtitles,
+                title = "Audio Transcriber",
+                subtitle = "Record voice notes or pick audio files for AI transcription",
+                testTag = "nav_transcribe",
+                onClick = onNavigateTranscribe,
+            )
             ConsoleNavTile(
                 icon = Icons.Default.CameraAlt,
                 title = "Camera Vision & OCR Studio",

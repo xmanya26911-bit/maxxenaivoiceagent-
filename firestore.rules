@@ -1,0 +1,176 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBoundedStringList(value, maxItems, maxItemLen) {
+      return value is list &&
+        value.size() <= maxItems &&
+        (value.size() == 0 || (value[0] is string && value[0].size() <= maxItemLen));
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        data.cloudSyncEnabled is bool;
+    }
+
+    function isValidCloudMemory(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.memoryKey is string && data.memoryKey.size() >= 1 && data.memoryKey.size() <= 64 &&
+        data.memoryValue is string && data.memoryValue.size() >= 1 && data.memoryValue.size() <= 240 &&
+        data.category in ['PREFERENCE', 'TASK', 'VOICE', 'CONTEXT'];
+    }
+
+    function isValidCloudRoutine(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 300 &&
+        data.triggerType in ['MANUAL', 'SCHEDULED', 'VOICE_PHRASE'] &&
+        data.voicePhrase is string && data.voicePhrase.size() <= 100 &&
+        data.scheduleHour is int && data.scheduleHour >= -1 && data.scheduleHour <= 23 &&
+        data.scheduleMinute is int && data.scheduleMinute >= 0 && data.scheduleMinute <= 59 &&
+        data.stepsJson is string && data.stepsJson.size() >= 2 && data.stepsJson.size() <= 8000 &&
+        data.enabled is bool &&
+        data.builtIn is bool;
+    }
+
+    function isValidCloudTranscript(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.sourceLabel is string && data.sourceLabel.size() >= 1 && data.sourceLabel.size() <= 120 &&
+        data.detectedLanguage is string && data.detectedLanguage.size() >= 1 && data.detectedLanguage.size() <= 64 &&
+        data.summary is string && data.summary.size() <= 1000 &&
+        data.verbatimTranscript is string && data.verbatimTranscript.size() >= 1 && data.verbatimTranscript.size() <= 20000 &&
+        isBoundedStringList(data.segments, 100, 500) &&
+        isBoundedStringList(data.actionItems, 50, 300);
+    }
+
+    // 1. User Profile (PII strictly restricted to owning user)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'displayName', 'cloudSyncEnabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'cloudSyncEnabled', 'createdAt', 'updatedAt']) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        isValidUserProfile(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'cloudSyncEnabled', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // 2. Assistant Memories subcollection
+      match /memories/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(memoryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(memoryId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'memoryKey', 'memoryValue', 'category', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'memoryKey', 'memoryValue', 'category', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          isValidCloudMemory(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(memoryId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          isValidCloudMemory(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memoryKey', 'memoryValue', 'category', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(memoryId);
+      }
+
+      // 3. Automation Routines subcollection
+      match /routines/{routineId} {
+        allow get: if isOwner(userId) && isValidId(routineId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(routineId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'name', 'description', 'triggerType', 'voicePhrase', 'scheduleHour', 'scheduleMinute', 'stepsJson', 'enabled', 'builtIn', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'description', 'triggerType', 'voicePhrase', 'scheduleHour', 'scheduleMinute', 'stepsJson', 'enabled', 'builtIn', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          isValidCloudRoutine(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(routineId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          isValidCloudRoutine(incoming()) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'triggerType', 'voicePhrase', 'scheduleHour', 'scheduleMinute', 'stepsJson', 'enabled', 'builtIn', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(routineId);
+      }
+
+      // 4. Saved Audio Transcripts subcollection
+      match /transcripts/{transcriptId} {
+        allow get: if isOwner(userId) && isValidId(transcriptId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(transcriptId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'sourceLabel', 'detectedLanguage', 'summary', 'verbatimTranscript', 'segments', 'actionItems', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'sourceLabel', 'detectedLanguage', 'summary', 'verbatimTranscript', 'segments', 'actionItems', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          isValidCloudTranscript(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(transcriptId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          isValidCloudTranscript(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['sourceLabel', 'summary', 'verbatimTranscript', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(transcriptId);
+      }
+    }
+  }
+}
